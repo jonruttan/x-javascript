@@ -60,6 +60,45 @@ console.log(new Foo(), new Foo().hi(), Object.keys(o))
 Foo { a: 1 } hi 1 [ 'x', 'm', 'g' ]
 ```
 
+## Destructuring
+
+```javascript
+const [a, b = 2, ...rest] = [1, undefined, 3, 4];
+const { x, y: { z = 5 }, ['k' + 1]: k } = { x: 1, y: {}, k1: 'key' };
+console.log(a, b, rest, x, z, k)
+let p = 1, q = 2; [p, q] = [q, p];
+const area = ({ w, h = w }) => w * h;
+console.log(p, q, area({ w: 3 }), area({ w: 3, h: 2 }))
+```
+
+```output
+1 2 [ 3, 4 ] 1 5 key
+2 1 9 6
+```
+
+## Classes
+
+```javascript
+class Animal {
+  constructor(name) { this.name = name; }
+  speak() { return this.name + ' makes a sound'; }
+  get loud() { return this.speak().toUpperCase(); }
+  static create(n) { return new this(n); }
+}
+class Dog extends Animal {
+  constructor(name) { super(name); this.kind = 'dog'; }
+  speak() { return super.speak() + ': woof'; }
+}
+const d = Dog.create('Rex');
+console.log(d, d.speak(), d.loud)
+console.log(Dog, d instanceof Animal, typeof Dog)
+```
+
+```output
+Dog { name: 'Rex', kind: 'dog' } Rex makes a sound: woof REX MAKES A SOUND: WOOF
+[class Dog extends Animal] true function
+```
+
 ## Statements
 
 ```javascript
@@ -122,5 +161,6 @@ x is 42 and [ 1 ]
 | an Error printed   | no stack: `[RangeError: bad]`, node's stackless form  |
 | an uncaught error  | `Uncaught RangeError: bad` on stderr, exit status 1   |
 | a Number printed   | 15 significant digits: `0.1 + 0.2` prints `0.3`       |
-| not yet            | class, destructuring, for-of, generators, Symbol      |
+| not yet            | for-of, generators, Symbol, tagged templates          |
 | not yet            | Map, Set, Promise, RegExp, JSON, modules, `%j` `%o`   |
+| an array pattern   | takes an array, an arguments object or a String       |

@@ -32,7 +32,7 @@
   javascript-prop-enumerable? javascript-array-index javascript-key->string javascript-define! javascript-call
   javascript-throw-type)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-number javascript-to-integer javascript-instanceof)
-(import javascript/realm javascript-global-object javascript-object-new javascript-method! javascript-flags-method)
+(import javascript/realm javascript-global-object javascript-object-new javascript-method! javascript-flags-method javascript-class-constructor?)
 
 (def %i-key (fn (_ s) (str->sym s)))
 (def %i-key-constructor (str->sym "constructor"))
@@ -249,7 +249,7 @@
                  (if (if (int= len 0) (null? keys) #f) (Str8 append open "]")
                    (%i-raw ctx o level "" open "]" keys #t constructor))))
               ((javascript-callable? o)
-               (let ((base (%i-function-base o constructor)))
+               (let ((base (if (javascript-class-constructor? o) (%i-class-base o constructor) (%i-function-base o constructor))))
                  (if (null? keys) base (%i-raw ctx o level base "{" "}" keys #f constructor))))
               ((eq? class (lit Error))
                (let ((keys (%i-error-keys o keys)))
@@ -407,6 +407,21 @@
                           (self end (pair row acc))))
                       (List reverse acc)))))
         (List append (rows 0 ()) (if (int< n (List length output)) (list (List ref n output)) ()))))))
+
+; getClassBase: a class as [class NAME], with the class it extends
+(def %i-class-base
+  (fn (_ f constructor)
+    (let ((name (javascript-get f %i-key-name)) (parent (javascript-proto f)))
+      (Str8 append "[class "
+        (if (if (javascript-string? name) (null? (javascript-string-units name)) #f) "(anonymous)"
+          (javascript-string->utf8 (javascript-to-string name)))
+        (if (if (null? constructor) #t (Str8 =? constructor "Function")) "" (Str8 append " [" constructor "]"))
+        (if (javascript-null? parent) " extends [null prototype]"
+          (let ((super-name (javascript-get parent %i-key-name)))
+            (if (if (javascript-string? super-name) (not (null? (javascript-string-units super-name))) #f)
+              (Str8 append " extends " (javascript-string->utf8 super-name))
+              "")))
+        "]"))))
 
 ; getFunctionBase
 (def %i-function-base

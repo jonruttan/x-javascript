@@ -340,7 +340,10 @@
                         ; shorthand: { a } and { a = 1 } (the latter only in a pattern)
                         ((eq? (first key) (lit key))
                           (if (eq? (%t-tag t) (lit name))
-                            (list (lit init) key (list (lit id) (first (rest key))))
+                            ; { a = 1 } stands only where a pattern does
+                            (if (%p-eat-punct! p "=")
+                              (list (lit init) key (list (lit cover-default) (list (lit id) (first (rest key))) (%p-assignment p #t)))
+                              (list (lit init) key (list (lit id) (first (rest key)))))
                             (%p-unexpected p)))
                         (#t (%p-unexpected p)))))))))
          ) (let ((go (fn (self acc)
@@ -384,6 +387,8 @@
               ((str=? text "null") (do (%p-advance! p) (list (lit null))))
               ((str=? text "true") (do (%p-advance! p) (list (lit true))))
               ((str=? text "false") (do (%p-advance! p) (list (lit false))))
+              ((str=? text "super") (do (%p-advance! p) (list (lit super))))
+              ((str=? text "class") (do (%p-advance! p) (pair (lit class) (%p-class p))))
               ((str=? text "function")
                 (do (%p-advance! p)
                     (let ((name (if (%p-identifier-next? p) (%p-identifier! p) ())))
@@ -496,6 +501,44 @@
           (list (lit cond) c a (%p-assignment p in)))
         c))))
 
+; An array or object literal read where an assignment's target stands, as
+; the pattern it covers (12.14.5): the targets names, properties or
+; patterns again
+(def %p-to-pattern
+  (fn (self p e)
+    (let ((kind (first e)))
+      (match
+        ((List includes? kind (list (lit id) (lit dot) (lit index))) e)
+        ((eq? kind (lit paren))
+          (if (List includes? (first (first (rest e))) (list (lit id) (lit dot) (lit index)))
+            (first (rest e))
+            (%p-fail p "Invalid destructuring assignment target")))
+        ((eq? kind (lit array))
+          (list (lit array-pattern)
+            (List map
+              (fn (_ x)
+                (match
+                  ((eq? (first x) (lit hole)) x)
+                  ((eq? (first x) (lit spread)) (list (lit rest) (self p (first (rest x)))))
+                  ((if (eq? (first x) (lit assign)) (str=? (first (rest x)) "=") #f)
+                    (list (lit elem) (self p (first (rest (rest x)))) (first (rest (rest (rest x))))))
+                  (#t (list (lit elem) (self p x) ()))))
+              (first (rest e)))))
+        ((eq? kind (lit object))
+          (list (lit object-pattern)
+            (List map
+              (fn (_ x)
+                (let ((v (first (rest (rest x)))))
+                  (match
+                    ((not (eq? (first x) (lit init))) (%p-fail p "Invalid destructuring assignment target"))
+                    ((eq? (first v) (lit cover-default))
+                      (list (lit prop) (first (rest x)) (first (rest v)) (first (rest (rest v)))))
+                    ((if (eq? (first v) (lit assign)) (str=? (first (rest v)) "=") #f)
+                      (list (lit prop) (first (rest x)) (self p (first (rest (rest v)))) (first (rest (rest (rest v))))))
+                    (#t (list (lit prop) (first (rest x)) (self p v) ())))))
+              (first (rest e)))))
+        (#t (%p-fail p "Invalid destructuring assignment target"))))))
+
 (def %js-assign-ops (list "=" "+=" "-=" "*=" "/=" "%=" "<<=" ">>=" ">>>=" "&=" "|=" "^="))
 
 ; An arrow function's body: a block, or an expression it returns
@@ -524,9 +567,13 @@
           (let ((left (%p-conditional p in)))
             (let ((op (let ((t (%p-peek p))) (if (eq? (%t-tag t) (lit punct)) (List find (fn (_ o) (str=? o (%t-text t))) %js-assign-ops) ()))))
               (if (null? op) left
+                (if (if (str=? op "=") (if (eq? (first left) (lit array)) #t (eq? (first left) (lit object))) #f)
+                  (let ((pattern (%p-to-pattern p left)))
+                    (%p-advance! p)
+                    (list (lit assign) op pattern (%p-assignment p in)))
                 (do (unless (%p-target? left) (%p-fail p "Invalid left-hand side in assignment"))
                     (%p-advance! p)
-                    (list (lit assign) op left (%p-assignment p in)))))))))))
+                    (list (lit assign) op left (%p-assignment p in))))))))))))
 
 (set! %p-expression
   (fn (_ p in)
@@ -535,9 +582,42 @@
 
 ; --- functions ---------------------------------------------------------------
 
-; A binding target: a name, for now
+; A binding target (13.3.3): a name, or a pattern of them.  An array
+; pattern is (array-pattern ELEMENTS), each (hole), (elem TARGET DEFAULT) or
+; (rest TARGET); an object pattern (object-pattern PROPERTIES), each
+; (prop KEY TARGET DEFAULT).  DEFAULT is nil for none.
 (def %p-binding-target
-  (fn (_ p) (list (lit id) (%p-identifier! p))))
+  (fn (self p)
+    (match
+      ((%p-eat-punct! p "[")
+        (let ((go (fn (loop acc)
+                    (match
+                      ((%p-eat-punct! p "]") (List reverse acc))
+                      ((%p-eat-punct! p ",") (loop (pair (list (lit hole)) acc)))
+                      ((%p-eat-punct! p "...")
+                        (let ((target (self p)))
+                          (%p-expect! p "]")
+                          (List reverse (pair (list (lit rest) target) acc))))
+                      (#t (let ((target (self p)))
+                            (let ((default (if (%p-eat-punct! p "=") (%p-assignment p #t) ())))
+                              (unless (%p-punct? p "]") (%p-expect! p ","))
+                              (loop (pair (list (lit elem) target default) acc)))))))))
+          (list (lit array-pattern) (go ()))))
+      ((%p-eat-punct! p "{")
+        (let ((go (fn (loop acc)
+                    (if (%p-eat-punct! p "}") (List reverse acc)
+                      (let ((t (%p-peek p)))
+                        (let ((key (%p-property-name p)))
+                          (let ((target (match
+                                          ((%p-eat-punct! p ":") (self p))
+                                          ((if (eq? (first key) (lit key)) (if (eq? (%t-tag t) (lit name)) (not (%p-reserved? p (%t-text t))) #f) #f)
+                                            (list (lit id) (first (rest key))))
+                                          (#t (%p-unexpected p)))))
+                            (let ((default (if (%p-eat-punct! p "=") (%p-assignment p #t) ())))
+                              (unless (%p-punct? p "}") (%p-expect! p ","))
+                              (loop (pair (list (lit prop) key target default) acc))))))))))
+          (list (lit object-pattern) (go ()))))
+      (#t (list (lit id) (%p-identifier! p))))))
 
 ; Formal parameters after the (, through the )
 (set! %p-params
@@ -586,6 +666,39 @@
     (let ((params (%p-params p)))
       (%p-function-body p name params arrow))))
 
+; A class after its keyword (14.5): (NAME HERITAGE MEMBERS), NAME and
+; HERITAGE nil for none, each member (KIND STATIC? KEY FUNCTION), KIND
+; constructor, method, get or set.  A class's code is strict.
+(def %p-class
+  (fn (_ p)
+    (let ((saved (%p-strict? p)))
+      (Vector set! 3 #t p)
+      (let ((name (if (if (%p-identifier-next? p) (not (%p-name? p "extends")) #f) (%p-identifier! p) ())))
+        (let ((heritage (if (%p-eat-name! p "extends") (%p-lhs p) ())))
+          (%p-expect! p "{")
+          (let ((member
+                  (fn (_)
+                    (let ((static (if (%p-name? p "static") (if (%t-punct? (%p-at p 1) "(") #f (do (%p-advance! p) #t)) #f)))
+                      (let ((t (%p-peek p)) (t1 (%p-at p 1)))
+                        (if (if (if (%t-name? t "get") #t (%t-name? t "set")) (not (%t-punct? t1 "(")) #f)
+                          (do (%p-advance! p)
+                              (let ((key (%p-property-name p)))
+                                (list (if (%t-name? t "get") (lit get) (lit set)) static key (first (rest (%p-method p ()))))))
+                          (let ((key (%p-property-name p)))
+                            (list (if (if static #f (if (eq? (first key) (lit key)) (if (str? (first (rest key))) (str=? (first (rest key)) "constructor") #f) #f))
+                                    (lit constructor) (lit method))
+                                  static key (first (rest (%p-method p ())))))))))))
+            (let ((go (fn (self acc)
+                        (match
+                          ((%p-eat-punct! p "}") (List reverse acc))
+                          ((%p-eat-punct! p ";") (self acc))
+                          (#t (self (pair (member) acc)))))))
+              (let ((members (go ())))
+                (Vector set! 3 saved p)
+                (when (int< 1 (List length (List filter (fn (_ m) (eq? (first m) (lit constructor))) members)))
+                  (%p-fail p "A class may only have one constructor"))
+                (list name heritage members)))))))))
+
 ; --- statements --------------------------------------------------------------
 
 ; Statements up to a } (taken) or the end
@@ -603,6 +716,9 @@
     (let ((go (fn (self acc)
                 (let ((target (%p-binding-target p)))
                   (let ((init (if (%p-eat-punct! p "=") (%p-assignment p in) ())))
+                    ; a pattern is given a value where it is declared, a for-in head's apart
+                    (when (if (null? init) (if in (not (eq? (first target) (lit id))) #f) #f)
+                      (%p-fail p "Missing initializer in destructuring declaration"))
                     (let ((acc (pair (list target init) acc)))
                       (if (%p-eat-punct! p ",") (self acc) (List reverse acc))))))))
       (list (lit var) kind (go ())))))
@@ -772,7 +888,11 @@
           ((str=? text "try") (do (%p-advance! p) (%p-try p)))
           ((str=? text "switch") (do (%p-advance! p) (%p-switch p)))
           ((str=? text "debugger") (do (%p-advance! p) (%p-semicolon! p) (list (lit debugger))))
-          ((str=? text "class") (%p-fail p "class declarations are not implemented yet"))
+          ((str=? text "class")
+            (do (%p-advance! p)
+                (let ((k (%p-class p)))
+                  (when (null? (first k)) (%p-unexpected p))
+                  (pair (lit classdecl) k))))
           ((str=? text "with") (%p-fail p (if (%p-strict? p) "Strict mode code may not include a with statement" "with statements are not implemented yet")))
           ; label: statement
           ((if (%t-punct? (%p-at p 1) ":") (%p-identifier-next? p) #f)

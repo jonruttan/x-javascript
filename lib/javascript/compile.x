@@ -32,12 +32,12 @@
 (import x/type/vector)
 (import x/type/err)
 (import x/core/doors int+ int- int< int= str->sym)
-(import javascript/string javascript-string? javascript-string-of-utf8)
+(import javascript/string javascript-string? javascript-string-of-utf8 javascript-string-of-units javascript-string-units javascript-string->utf8)
 (import javascript/number javascript-int?)
 (import javascript/object
   javascript-undefined javascript-null javascript-key-of-string javascript-key->string javascript-throw javascript-throw-type javascript-throw-reference)
 (import javascript/runtime
-  javascript-typeof javascript-truthy? javascript-to-number javascript-to-property-key javascript-to-object
+  javascript-typeof javascript-truthy? javascript-to-number javascript-to-string javascript-to-property-key javascript-to-object
   javascript-get javascript-put! javascript-delete! javascript-in javascript-instanceof
   javascript-strict-equal? javascript-loose-equal?
   javascript-plus javascript-minus javascript-times javascript-divide javascript-remainder
@@ -45,13 +45,14 @@
   javascript-bit-and javascript-bit-or javascript-bit-xor javascript-bit-not javascript-shl javascript-sar javascript-shr
   javascript-less? javascript-greater? javascript-less-equal? javascript-greater-equal?
   javascript-error-value)
-(import javascript/object javascript-call javascript-construct)
+(import javascript/object javascript-call javascript-construct javascript-object? javascript-class javascript-proto javascript-define! javascript-object-get)
 (import javascript/number javascript-add javascript-sub)
 (import javascript/realm
   javascript-global-object javascript-object-new javascript-make-function javascript-hole javascript-array-of javascript-array-list
   javascript-arguments-of javascript-tdz javascript-tdz-check javascript-global-get javascript-global-typeof-value javascript-global-put!
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical! javascript-global-initialize!
-  javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template)
+  javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template
+  javascript-make-class javascript-class-accessor! javascript-flags-method)
 
 ; --- the context -------------------------------------------------------------
 ;
@@ -59,11 +60,14 @@
 ; a list of (NAME . KIND), KIND var, let, const, param, function, callee or
 ; catch; TOP? when the code is a script's, outside every function
 
-(def %c-make (fn (_ scopes strict top) (Vector of scopes strict top)))
+(def %c-make (fn (_ scopes strict top) (Vector of scopes strict top () #f)))
 (def %c-scopes (fn (_ c) (Vector ref 0 c)))
 (def %c-strict? (fn (_ c) (Vector ref 1 c)))
 (def %c-top? (fn (_ c) (Vector ref 2 c)))
-(def %c-with-frame (fn (_ c frame) (%c-make (pair frame (%c-scopes c)) (%c-strict? c) (%c-top? c))))
+(def %c-home (fn (_ c) (Vector ref 3 c)))
+(def %c-derived? (fn (_ c) (Vector ref 4 c)))
+(def %c-with-frame
+  (fn (_ c frame) (Vector of (pair frame (%c-scopes c)) (%c-strict? c) (%c-top? c) (%c-home c) (%c-derived? c))))
 
 (def %c-sym (fn (_ name) (str->sym (Str8 append "js-" name))))
 (def %c-key (fn (_ name) (javascript-key-of-string (javascript-string-of-utf8 name))))
@@ -89,11 +93,11 @@
       ((not (pair? s)) ())
       ((eq? (first s) (lit var))
         (if (str=? (first (rest s)) "var")
-          (List map (fn (_ d) (first (rest (first d)))) (first (rest (rest s))))
+          (List fold (fn (_ acc d) (List append acc (%c-pattern-names (first d)))) () (first (rest (rest s))))
           ()))
       ((if (eq? (first s) (lit for-in)) #t (eq? (first s) (lit for-of)))
         (List append
-          (if (if (str? (first (rest s))) (str=? (first (rest s)) "var") #f) (list (first (rest (first (rest (rest s)))))) ())
+          (if (if (str? (first (rest s))) (str=? (first (rest s)) "var") #f) (%c-pattern-names (first (rest (rest s)))) ())
           (self (first (rest (rest (rest (rest s))))))))
       ((List includes? (first s) (list (lit block) (lit if) (lit while) (lit do) (lit for) (lit try) (lit switch) (lit labeled)))
         (List fold (fn (_ acc x) (List append acc (self x))) () (rest s)))
@@ -110,8 +114,13 @@
         (match
           ((if (eq? (first s) (lit var)) (not (str=? (first (rest s)) "var")) #f)
             (List append acc
-              (List map (fn (_ d) (pair (first (rest (first d))) (if (str=? (first (rest s)) "const") (lit const) (lit let))))
+              (List fold
+                (fn (_ names d)
+                  (List append names
+                    (List map (fn (_ n) (pair n (if (str=? (first (rest s)) "const") (lit const) (lit let)))) (%c-pattern-names (first d)))))
+                ()
                 (first (rest (rest s))))))
+          ((eq? (first s) (lit classdecl)) (List append acc (list (pair (first (rest s)) (lit let)))))
           (#t acc)))
       () stmts)))
 
@@ -163,6 +172,8 @@
   (fn (self c e name)
     (match
       ((eq? (first e) (lit paren)) (self c (first (rest e)) name))
+      ((if (eq? (first e) (lit class)) (null? (first (rest e))) #f)
+        (%c-class c () (first (rest (rest e))) (first (rest (rest (rest e)))) name))
       ((if (eq? (first e) (lit function)) (null? (%c-fn-name (first (rest e)))) #f)
         (%c-function-named c (first (rest e)) #f name))
       (#t (%c-expr c e)))))
@@ -233,6 +244,106 @@
 
 (def List-append-all (fn (_ . lists) (List fold (fn (_ acc l) (List append acc l)) () lists)))
 
+; --- patterns (12.14.5, 13.3.3) ------------------------------------------------
+
+; The names a binding target declares
+(def %c-pattern-names
+  (fn (self t)
+    (let ((kind (first t)))
+      (match
+        ((eq? kind (lit id)) (list (first (rest t))))
+        ((eq? kind (lit array-pattern))
+          (List fold (fn (_ acc x) (if (eq? (first x) (lit hole)) acc (List append acc (self (first (rest x)))))) () (first (rest t))))
+        ((eq? kind (lit object-pattern))
+          (List fold (fn (_ acc x) (List append acc (self (first (rest (rest x)))))) () (first (rest t))))
+        (#t ())))))
+
+; VALUE-FORM, or DEFAULT's value where it is undefined; a function the
+; default makes named for the name it goes to
+(def %c-default
+  (fn (_ c target default value)
+    (if (null? default) value
+      (list (lit let) (list (list (lit %js-a) value))
+        (list (lit if) (list eq? (lit %js-a) %c-undefined)
+          (if (eq? (first target) (lit id))
+            (%c-expr-named c default (javascript-string-of-utf8 (first (rest target))))
+            (%c-expr c default))
+          (lit %js-a))))))
+
+; TARGET given the value of VALUE-FORM: a name initialized when INIT?, a
+; name, property or element assigned otherwise; a pattern taken apart, its
+; parts given in turn.  An array pattern takes an array, an arguments
+; object or a String: iterators are not here yet.
+(def %c-bind
+  (fn (self c target value init)
+    (let ((kind (first target)))
+      (match
+        ((eq? kind (lit id))
+          (if init (%c-initialize c (first (rest target)) value) (%c-assign-name c (first (rest target)) value)))
+        ((eq? kind (lit array-pattern))
+          (let ((go (fn (loop es i acc)
+                      (if (null? es) (List reverse acc)
+                        (let ((e (first es)))
+                          (match
+                            ((eq? (first e) (lit hole)) (loop (rest es) (int+ i 1) acc))
+                            ((eq? (first e) (lit rest))
+                              (loop (rest es) (int+ i 1)
+                                (pair (self c (first (rest e)) (list javascript-array-of (list js-list-drop (lit %js-items) i)) init) acc)))
+                            (#t (loop (rest es) (int+ i 1)
+                                  (pair (self c (first (rest e))
+                                          (%c-default c (first (rest e)) (first (rest (rest e))) (list js-arg (lit %js-items) i))
+                                          init)
+                                        acc)))))))))
+            (list (lit let) (list (list (lit %js-items) (list js-iterable-list value)))
+              (pair (lit do) (List append (go (first (rest target)) 0 ()) (list ()))))))
+        ((eq? kind (lit object-pattern))
+          (let ((props (first (rest target))))
+            (let ((first-name (if (null? props) ()
+                                (let ((k (first (rest (first props)))))
+                                  (if (if (eq? (first k) (lit key)) (str? (first (rest k))) #f) (first (rest k)) ())))))
+              (list (lit let) (list (list (lit %js-src) (list js-destructure-source value (%c-lit first-name))))
+                (pair (lit do)
+                  (List append
+                    (List map
+                      (fn (_ pr)
+                        (let ((t (first (rest (rest pr)))))
+                          (self c t
+                            (%c-default c t (first (rest (rest (rest pr))))
+                              (list javascript-get (lit %js-src) (%c-property-key c (first (rest pr)))))
+                            init)))
+                      props)
+                    (list ())))))))
+        (#t (%c-assign-form c target value))))))
+
+; What an array pattern takes its elements from, as a list
+(def js-iterable-list
+  (fn (_ v)
+    (match
+      ((javascript-string? v)
+        (let ((go (fn (self us acc)
+                    (if (null? us) (List reverse acc)
+                      ; a surrogate pair is one element (21.1.5.2.1)
+                      (if (if (int< 55295 (first us)) (if (int< (first us) 56320) (if (null? (rest us)) #f (if (int< 56319 (first (rest us))) (int< (first (rest us)) 57344) #f)) #f) #f)
+                        (self (rest (rest us)) (pair (javascript-string-of-units (list (first us) (first (rest us)))) acc))
+                        (self (rest us) (pair (javascript-string-of-units (list (first us))) acc)))))))
+          (go (javascript-string-units v) ())))
+      ((if (javascript-object? v) (if (eq? (javascript-class v) (lit Array)) #t (eq? (javascript-class v) (lit Arguments))) #f)
+        (javascript-array-list v))
+      ((javascript-object? v) (javascript-throw-type "object is not iterable"))
+      (#t (javascript-throw-type (Str8 append (javascript-string->utf8 (javascript-to-string v)) " is not iterable"))))))
+
+; What an object pattern takes its properties from (RequireObjectCoercible);
+; NAME the pattern's first key when it is a name
+(def js-destructure-source
+  (fn (_ v name)
+    (if (if (eq? v javascript-undefined) #t (eq? v javascript-null))
+      (let ((text (if (eq? v javascript-null) "null" "undefined")))
+        (javascript-throw-type
+          (if (null? name)
+            (Str8 append "Cannot destructure '" text "' as it is " text ".")
+            (Str8 append "Cannot destructure property '" name "' of '" text "' as it is " text "."))))
+      v)))
+
 (def %c-binary-ops
   (list (pair "+" javascript-plus) (pair "-" javascript-minus) (pair "*" javascript-times)
         (pair "/" javascript-divide) (pair "%" javascript-remainder)
@@ -279,6 +390,9 @@
   (fn (_ c op target value)
     (if (str=? op "=")
       (match
+        ((if (eq? (first target) (lit array-pattern)) #t (eq? (first target) (lit object-pattern)))
+          (list (lit let) (list (list (lit %js-rhs) (%c-expr c value)))
+            (list (lit do) (%c-bind c target (lit %js-rhs) #f) (lit %js-rhs))))
         ((eq? (first target) (lit id))
           (%c-assign-name c (first (rest target)) (%c-expr-named c value (javascript-string-of-utf8 (first (rest target))))))
         ((eq? (first target) (lit dot))
@@ -295,6 +409,9 @@
 (def %c-call
   (fn (_ c callee args)
     (match
+      ((%c-super? callee) (%c-super-call c args))
+      ((if (if (eq? (first callee) (lit dot)) #t (eq? (first callee) (lit index))) (%c-super? (first (rest callee))) #f)
+        (list javascript-call (%c-super-get c callee) (%c-this c) (%c-args c args)))
       ((eq? (first callee) (lit dot))
         (list (lit let) (list (list (lit %js-o) (%c-expr c (first (rest callee)))))
           (list javascript-call (list javascript-get (lit %js-o) (%c-lit (%c-key (first (rest (rest callee))))))
@@ -364,7 +481,12 @@
         ((eq? kind (lit num)) (%c-lit (first (rest e))))
         ((eq? kind (lit str)) (%c-lit (first (rest e))))
         ((eq? kind (lit id)) (%c-ref c (first (rest e))))
-        ((eq? kind (lit this)) (lit %js-this))
+        ((eq? kind (lit this)) (%c-this c))
+        ((eq? kind (lit super)) (%c-fail "'super' keyword unexpected here"))
+        ((eq? kind (lit cover-default)) (%c-fail "Invalid shorthand property initializer"))
+        ((eq? kind (lit class))
+          (%c-class c (first (rest e)) (first (rest (rest e))) (first (rest (rest (rest e)))) ()))
+        ((if (if (eq? kind (lit dot)) #t (eq? kind (lit index))) (%c-super? (first (rest e))) #f) (%c-super-get c e))
         ((eq? kind (lit null)) (%c-lit javascript-null))
         ((eq? kind (lit true)) #t)
         ((eq? kind (lit false)) #f)
@@ -420,23 +542,28 @@
                   n (self (rest ps) (int+ n 1))))))
       (go params 0))))
 
-(def %c-param-name (fn (_ p) (first (rest (first (rest p))))))
+; Every name the parameters PARAMS bind
+(def %c-param-names
+  (fn (_ params) (List fold (fn (_ acc p) (List append acc (%c-pattern-names (first (rest p))))) () params)))
 
 ; The forms binding the parameters from %js-args, in order (9.2.12)
 (def %c-param-forms
   (fn (_ c params)
     (let ((go (fn (self ps i acc)
-                (if (null? ps) (List reverse acc)
-                  (let ((p (first ps)))
-                    (if (eq? (first p) (lit rest))
-                      (List reverse (pair (list (lit def) (%c-sym (%c-param-name p)) (list javascript-array-of (list js-list-drop (lit %js-args) i))) acc))
-                      (let ((default (first (rest (rest p)))))
+                (if (null? ps) acc
+                  (let ((p (first ps)) (target (first (rest (first ps)))))
+                    (let ((bind (fn (_ value)
+                                  ; a name is the argument; a pattern's names are made, then given
+                                  (if (eq? (first target) (lit id))
+                                    (list (list (lit def) (%c-sym (first (rest target))) value))
+                                    (List append
+                                      (List map (fn (_ n) (list (lit def) (%c-sym n) %c-undefined)) (%c-pattern-names target))
+                                      (list (%c-bind c target value #t)))))))
+                      (if (eq? (first p) (lit rest))
+                        (List append acc (bind (list javascript-array-of (list js-list-drop (lit %js-args) i))))
                         (self (rest ps) (int+ i 1)
-                          (pair (list (lit def) (%c-sym (%c-param-name p))
-                                  (if (null? default) (list js-arg (lit %js-args) i)
-                                    (list (lit let) (list (list (lit %js-a) (list js-arg (lit %js-args) i)))
-                                      (list (lit if) (list eq? (lit %js-a) %c-undefined) (%c-expr c default) (lit %js-a)))))
-                                acc)))))))))
+                          (List append acc
+                            (bind (%c-default c target (first (rest (rest p))) (list js-arg (lit %js-args) i))))))))))))
       (go params 0 ()))))
 
 (def js-arg
@@ -461,15 +588,20 @@
 
 (set! %c-function (fn (_ c f declared) (%c-function-named c f declared ())))
 
+(set! %c-function-named (fn (_ c f declared given) (%c-function-form c f declared given ())))
+
 ; The function F's form; GIVEN, a String or nil, its name when it has none
-; of its own
-(set! %c-function-named
-  (fn (_ c f declared given)
+; of its own.  MODE is nil for a function, and then the form makes the
+; function object; for a class's it is (KIND HOME), KIND method, base or
+; derived and HOME the symbol of its home object, and the form is the x
+; function alone, a constructor's taking the new target after the arguments.
+(def %c-function-form
+  (fn (_ c f declared given mode)
     (let ((name (%c-fn-name f)) (params (%c-fn-params f)) (body (%c-fn-body f)) (arrow (%c-fn-arrow? f)))
       (let ((strict (%c-fn-strict? f)))
-        (let ((param-frame (List map (fn (_ p) (pair (%c-param-name p) (lit param))) params))
+        (let ((param-frame (List map (fn (_ n) (pair n (lit param))) (%c-param-names params)))
               (uses-args (if arrow #f (%c-uses-arguments? body)))
-              (vars (List uniq (List reject (fn (_ n) (List any? (fn (_ p) (str=? (%c-param-name p) n)) params)) (%c-var-names body))))
+              (vars (List uniq (List reject (fn (_ n) (List any? (fn (_ p) (str=? p n)) (%c-param-names params))) (%c-var-names body))))
               (lexical (%c-lexical-names body))
               (fns (%c-function-decls body)))
           (let ((frame (List append param-frame
@@ -477,9 +609,15 @@
                            (List append (List map (fn (_ n) (pair n (lit var))) vars)
                              (List append lexical (List map (fn (_ s) (pair (%c-fn-name (first (rest s))) (lit var))) fns))))))
                 (callee-frame (if (if (null? name) #t (if declared #t arrow)) () (list (pair name (lit callee))))))
-            (let ((inner (%c-make (pair frame (if (null? callee-frame) (%c-scopes c) (pair callee-frame (%c-scopes c)))) strict #f)))
+            (let ((inner (Vector of (pair frame (if (null? callee-frame) (%c-scopes c) (pair callee-frame (%c-scopes c)))) strict #f
+                           ; an arrow's super and this are the enclosing function's
+                           (if arrow (%c-home c) (if (null? mode) () (first (rest mode))))
+                           (if arrow (%c-derived? c) (if (null? mode) #f (eq? (first mode) (lit derived))))))
+                  (constructs (if (null? mode) #f (not (eq? (first mode) (lit method))))))
               (let ((call
-                      (list (lit fn) (list (lit _) (if arrow (lit %js-arrow-this) (lit %js-this)) (lit %js-args))
+                      (list (lit fn)
+                        (List append (list (lit _) (if arrow (lit %js-arrow-this) (lit %js-this)) (lit %js-args))
+                          (if constructs (list (lit %js-nt)) ()))
                         (pair (lit do)
                           (List append
                             (if (if arrow #f (not strict))
@@ -491,18 +629,140 @@
                                 (List append (List map (fn (_ n) (list (lit def) (%c-sym n) %c-undefined)) vars)
                                   (List append (List map (fn (_ l) (list (lit def) (%c-sym (first l)) (%c-lit javascript-tdz))) lexical)
                                     (List append (List map (fn (_ s) (list (lit def) (%c-sym (%c-fn-name (first (rest s)))) (%c-function inner (first (rest s)) #t))) fns)
-                                      (list (list js-return-value (%c-stmts inner body ())))))))))))))
+                                      (list (if (if (null? mode) #f (eq? (first mode) (lit derived)))
+                                              (list (lit let) (list (list (lit %js-c) (%c-stmts inner body ())))
+                                                (list js-derived-result (lit %js-c) (lit %js-this)))
+                                              (list js-return-value (%c-stmts inner body ()))))))))))))))
                 (let ((make (list javascript-make-function
                               (%c-lit (if (null? name) (if (null? given) "" given) (javascript-string-of-utf8 name)))
                               (%c-expected-args params) (%c-lit (if arrow (lit arrow) (lit normal))) call)))
-                  (if (null? callee-frame) make
+                  (match
+                    ((not (null? mode)) call)
+                    ((null? callee-frame) make)
+                    (#t
                     (list (lit let) (list (list (%c-sym name) ()))
-                      (list (lit do) (list (lit set!) (%c-sym name) make) (%c-sym name)))))))))))))
+                      (list (lit do) (list (lit set!) (%c-sym name) make) (%c-sym name))))))))))))))
 
 (def js-sloppy-this
   (fn (_ this)
     (if (if (eq? this javascript-undefined) #t (eq? this javascript-null)) javascript-global-object
       (javascript-to-object this))))
+
+; --- classes (14.5) ----------------------------------------------------------------
+;
+; A class's form binds %js-class, its constructor, and %js-proto, its
+; prototype object, around the functions of its body: a method's home
+; object (9.2.10) is the one of the two it is defined on, and super in it
+; starts from that object's prototype.
+
+(def %c-this
+  (fn (_ c) (if (%c-derived? c) (list js-this-check (lit %js-this)) (lit %js-this))))
+
+(def js-this-check
+  (fn (_ this)
+    (if (eq? this javascript-tdz)
+      (javascript-throw-reference "Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
+      this)))
+
+; A derived constructor's answer (9.2.2): the object its body returns, or
+; the one its super call made
+(def js-derived-result
+  (fn (_ completion this)
+    (let ((r (js-return-value completion)))
+      (if (javascript-object? r) r (js-this-check this)))))
+
+(def js-super-once
+  (fn (_ this)
+    (unless (eq? this javascript-tdz)
+      (javascript-throw-reference "Super constructor may only be called once"))))
+
+; super[KEY] (12.3.5): [[Get]] from the home object's prototype, THIS the receiver
+(def js-super-get
+  (fn (_ home key this)
+    (let ((p (javascript-proto home)))
+      (if (eq? p javascript-null) javascript-undefined (javascript-object-get p key this)))))
+
+(def %c-super-home
+  (fn (_ c)
+    (if (null? (%c-home c)) (%c-fail "'super' keyword unexpected here") (%c-home c))))
+
+; super.NAME or super[E] of the node E
+(def %c-super-get
+  (fn (_ c e)
+    (list js-super-get (%c-super-home c)
+      (if (eq? (first e) (lit dot))
+        (%c-lit (%c-key (first (rest (rest e)))))
+        (list javascript-to-property-key (%c-expr c (first (rest (rest e))))))
+      (%c-this c))))
+
+(def %c-super? (fn (_ e) (if (pair? e) (eq? (first e) (lit super)) #f)))
+
+; super(ARGS) in a derived constructor (12.3.5.1): the parent constructs
+; the object, the new target passed on, and it becomes this
+(def %c-super-call
+  (fn (_ c args)
+    (if (%c-derived? c)
+      (list (lit let) (list (list (lit %js-super-args) (%c-args c args)))
+        (list (lit do)
+          (list js-super-once (lit %js-this))
+          (list (lit set!) (lit %js-this)
+            (list javascript-construct (list javascript-proto (lit %js-class)) (lit %js-super-args) (lit %js-nt)))
+          (lit %js-this)))
+      (%c-fail "'super' keyword unexpected here"))))
+
+; The constructor a class has when its body gives none (14.5.14)
+(def %c-default-constructor
+  (fn (_ derived)
+    (if derived
+      (Vector of () (list (list (lit rest) (list (lit id) "args")))
+        (list (list (lit expr) (list (lit call) (list (lit super)) (list (list (lit spread) (list (lit id) "args"))))))
+        #f #t)
+      (Vector of () () () #f #t))))
+
+; The class's form: NAME nil for none, GIVEN then its name, a String or nil
+(def %c-class
+  (fn (_ c name heritage members given)
+    (let ((derived (not (null? heritage)))
+          (inner (Vector of (if (null? name) (%c-scopes c) (pair (list (pair name (lit const))) (%c-scopes c)))
+                   #t (%c-top? c) (%c-home c) (%c-derived? c))))
+      (let ((ctor (let ((m (List find (fn (_ m) (eq? (first m) (lit constructor))) members)))
+                    (if (null? m) (%c-default-constructor derived) (first (rest (rest (rest m)))))))
+            (define
+              (fn (_ m)
+                (let ((kind (first m))
+                      (home (if (first (rest m)) (lit %js-class) (lit %js-proto)))
+                      (key (lit %js-k))
+                      (f (first (rest (rest (rest m))))))
+                  (let ((made (list javascript-make-function
+                                (list javascript-key->string (lit %js-k))
+                                (%c-expected-args (%c-fn-params f)) (%c-lit (lit method))
+                                (%c-function-form inner f #f () (list (lit method) home)))))
+                    ; the key is read once, and names the function (14.3.9)
+                    (list (lit let) (list (list (lit %js-k) (%c-property-key inner (first (rest (rest m))))))
+                     (match
+                      ((eq? kind (lit method)) (list javascript-define! home key made javascript-flags-method))
+                      ((eq? kind (lit get)) (list javascript-class-accessor! home key made ()))
+                      (#t (list javascript-class-accessor! home key () made)))))))))
+        (list (lit let)
+          (List append
+            (list (list (lit %js-class) ()) (list (lit %js-proto) ()))
+            (if (null? name) () (list (list (%c-sym name) (%c-lit javascript-tdz)))))
+          (pair (lit do)
+            (List append
+              (list
+                (list (lit set!) (lit %js-class)
+                  (list javascript-make-class
+                    (%c-lit (if (null? name) (if (null? given) "" given) (javascript-string-of-utf8 name)))
+                    (%c-expected-args (%c-fn-params ctor))
+                    (if derived (%c-expr inner heritage) ())
+                    derived
+                    (%c-function-form inner ctor #f () (list (if derived (lit derived) (lit base)) (lit %js-class)))))
+                (list (lit set!) (lit %js-proto) (list javascript-get (lit %js-class) (%c-lit (%c-key "prototype")))))
+              (List append
+                (List map define (List reject (fn (_ m) (eq? (first m) (lit constructor))) members))
+                (List append
+                  (if (null? name) () (list (list (lit set!) (%c-sym name) (lit %js-class))))
+                  (list (lit %js-class)))))))))))
 
 ; --- statements ------------------------------------------------------------------
 
@@ -560,8 +820,9 @@
       (List append
         (List map
           (fn (_ d)
-            (let ((name (first (rest (first d)))) (init (first (rest d))))
+            (let ((name (if (eq? (first (first d)) (lit id)) (first (rest (first d))) ())) (init (first (rest d))))
               (match
+                ((null? name) (%c-bind c (first d) (%c-expr c init) (not (str=? kind "var"))))
                 ((not (null? init))
                   (let ((value (%c-expr-named c init (javascript-string-of-utf8 name))))
                     (if (str=? kind "var") (%c-assign-name c name value) (%c-initialize c name value))))
@@ -640,6 +901,11 @@
             (list (lit do) (%c-expr c (first (rest s))) ())))
         ((eq? kind (lit var)) (%c-declarations c (first (rest s)) (first (rest (rest s)))))
         ((eq? kind (lit fundecl)) ())
+        ((eq? kind (lit classdecl))
+          (list (lit do)
+            (%c-initialize c (first (rest s))
+              (%c-class c (first (rest s)) (first (rest (rest s))) (first (rest (rest (rest s)))) ()))
+            ()))
         ((eq? kind (lit empty)) ())
         ((eq? kind (lit debugger)) ())
         ((eq? kind (lit block)) (%c-block c (first (rest s))))
@@ -658,6 +924,8 @@
                     (%c-loop-step (self c (first (rest s)) ()) labels again)))))
         ((eq? kind (lit for))
           (%c-for c (first (rest s)) (first (rest (rest s))) (first (rest (rest (rest s)))) (first (rest (rest (rest (rest s))))) labels))
+        ((if (eq? kind (lit for-in)) (not (List includes? (first (first (rest (rest s)))) (list (lit id) (lit dot) (lit index)))) #f)
+          (%c-fail "a pattern in a for-in head is not implemented yet"))
         ((eq? kind (lit for-in))
           (%c-for-in c (first (rest s)) (first (rest (rest s))) (first (rest (rest (rest s)))) (first (rest (rest (rest (rest s))))) labels))
         ((eq? kind (lit for-of)) (%c-fail "for-of is not implemented yet"))
@@ -678,14 +946,26 @@
   (fn (_ c label)
     (if (pair? c) (if (eq? (first c) (lit break)) (if (str? (rest c)) (str=? (rest c) label) #f) #f) #f)))
 
+; A catch clause's function of the value caught: its parameter a name, or
+; a pattern whose names are made, then given
+(def %c-catch-function
+  (fn (_ c caught handler)
+    (let ((names (%c-pattern-names caught)))
+      (let ((inner (%c-with-frame c (List map (fn (_ n) (pair n (lit catch))) names))))
+        (if (eq? (first caught) (lit id))
+          (list (lit fn) (list (lit _) (%c-sym (first (rest caught)))) (%c-block inner handler))
+          (list (lit fn) (list (lit _) (lit %js-caught))
+            (pair (lit do)
+              (List append (List map (fn (_ n) (list (lit def) (%c-sym n) %c-undefined)) names)
+                (list (%c-bind inner caught (lit %js-caught) #t) (%c-block inner handler))))))))))
+
 (def %c-try
   (fn (_ c block caught handler finalizer)
     (let ((protected
             (if (null? handler) (%c-block c block)
               (list (lit guard)
                 (list (lit %js-e)
-                  (list (list (lit fn) (list (lit _) (%c-sym (first (rest caught))))
-                          (%c-block (%c-with-frame c (list (pair (first (rest caught)) (lit catch)))) handler))
+                  (list (%c-catch-function c caught handler)
                     (list javascript-error-value (lit %js-e))))
                 (%c-block c block)))))
       (if (null? finalizer) protected
