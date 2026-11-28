@@ -1,0 +1,126 @@
+# x-javascript card
+
+## Run
+
+```sh
+x -l javascript                       # the prompt: > and, to go on, ...
+x -l javascript -f prog.js            # prog.js run as a Script
+sh tests/card-run.sh FILE             # FILE run as the card runs it
+```
+
+| At the prompt         | Does                                               |
+|-----------------------|----------------------------------------------------|
+| an entry              | runs as a Script; its completion value is shown    |
+| an entry left open    | goes on under `... ` until it parses               |
+| an error that leaves  | `Uncaught` and what was thrown                     |
+
+## Values
+
+```javascript
+console.log(1 + 2, 'a' + 1, 7 / 2, 1 / 0, -0)
+console.log(typeof null, typeof undefined, 0 == '', null === undefined)
+console.log(`${1 + 1} apples`, String([1, [2, 3]]), parseInt('12px'))
+```
+
+```output
+3 a1 3.5 Infinity -0
+object undefined true false
+2 apples 1,2,3 12
+```
+
+## Functions
+
+```javascript
+function counter() { let n = 0; return () => ++n; }
+const c = counter(); c();
+console.log(c())
+function f(a, b = 2, ...r) { return [a, b, r]; }
+console.log(f(1), f(1, 5, 6, 7))
+console.log(Math.max(...[3, 9, 4]), [0, ...[1, 2]])
+```
+
+```output
+2
+[ 1, 2, [] ] [ 1, 5, [ 6, 7 ] ]
+9 [ 0, 1, 2 ]
+```
+
+## Objects
+
+```javascript
+const o = { x: 1, m() { return this.x + 1; }, get g() { return 'got'; } };
+console.log(o, o.m(), o.g)
+function Foo() { this.a = 1; }
+Foo.prototype.hi = function () { return 'hi ' + this.a; };
+console.log(new Foo(), new Foo().hi(), Object.keys(o))
+```
+
+```output
+{ x: 1, m: [Function: m], g: [Getter] } 2 got
+Foo { a: 1 } hi 1 [ 'x', 'm', 'g' ]
+```
+
+## Statements
+
+```javascript
+const out = [];
+for (let i = 0; i < 3; i++) out.push(() => i);
+console.log(out.map(f => f()))
+for (const k in { b: 1, 2: 0, a: 1 }) console.log(k)
+outer: for (let i = 0; i < 3; i++) {
+  switch (i) { case 1: continue outer; default: console.log('i', i) }
+}
+```
+
+```output
+[ 0, 1, 2 ]
+2
+b
+a
+i 0
+i 2
+```
+
+## Errors
+
+```javascript
+try { null.x } catch (e) { console.log(e.name, e instanceof TypeError) }
+console.log(new RangeError('bad'), [new Error('')])
+function f() { try { return 'try' } finally { console.log('finally') } }
+console.log(f())
+```
+
+```output
+TypeError true
+[RangeError: bad] [ [Error] ]
+finally
+try
+```
+
+## console.log
+
+```javascript
+console.log([1, 2, 3, 4, 5, 6, 7])
+const r = { x: 1 }; r.self = r;
+console.log(r, { a: { b: { c: { d: 1 } } } })
+console.log('%s is %d', 'x', 42, 'and', [1])
+```
+
+```output
+[
+  1, 2, 3, 4,
+  5, 6, 7
+]
+<ref *1> { x: 1, self: [Circular *1] } { a: { b: { c: [Object] } } }
+x is 42 and [ 1 ]
+```
+
+## Differs
+
+| From node          | Here                                                  |
+|--------------------|-------------------------------------------------------|
+| an Error printed   | no stack: `[RangeError: bad]`, node's stackless form  |
+| an uncaught error  | `Uncaught RangeError: bad` on stderr, exit status 1   |
+| a Number printed   | 15 significant digits: `0.1 + 0.2` prints `0.3`       |
+| not yet            | class, destructuring, for-of, generators, Symbol      |
+| not yet            | Map, Set, Promise, RegExp, JSON, modules, `%j` `%o`   |

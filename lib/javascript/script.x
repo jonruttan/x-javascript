@@ -1,0 +1,65 @@
+; # x-javascript -- JavaScript on x-lang
+;
+; ## lib/javascript/script.x -- source text run as a Script
+;
+; @author [Jon Ruttan](jonruttan@gmail.com)
+; @copyright 2026 Jon Ruttan
+; @license MIT No Attribution (MIT-0)
+;
+; ScriptEvaluation (15.1.7) in the one realm: the text parsed, compiled to
+; an x form and evaluated.  The global object, its built-ins and its
+; console are made when this module is loaded.
+
+(module javascript/script)
+(import x/type/list)
+(import x/type/str)
+(import x/type/err)
+(import x/core/doors int+ int- int< int= str-byte-len)
+(import javascript/bytes javascript-byte-at)
+(import javascript/parse javascript-parse)
+(import javascript/compile javascript-compile-script)
+(import javascript/object javascript-object? javascript-class)
+(import javascript/runtime javascript-error-value javascript-to-string)
+(import javascript/string javascript-string->utf8)
+(import javascript/builtins)
+(import javascript/console javascript-inspect)
+
+; (javascript-run SRC) -- SRC, UTF-8 text, run as a sloppy-mode Script: its
+; completion value
+(def javascript-run
+  (fn (_ src)
+    (let ((parsed (javascript-parse src #f)))
+      (eval (javascript-compile-script (first parsed) (rest parsed))))))
+
+; The line and column, from 1, of byte OFFSET of SRC
+(def %s-position
+  (fn (_ src offset)
+    (let ((go (fn (self i line start)
+                (if (int< i offset)
+                  (if (int= (javascript-byte-at src i) 10) (self (int+ i 1) (int+ line 1) (int+ i 1)) (self (int+ i 1) line start))
+                  (Str8 append (Str8 str line) ":" (Str8 str (int+ (int- offset start) 1)))))))
+      (go 0 1 0))))
+
+(def %s-js-labels (list (lit js-throw) (lit js-type) (lit js-range) (lit js-reference) (lit js-syntax)))
+
+; (javascript-uncaught-text E SRC) -- what node's prompt says of the error E
+; that left a run of SRC: Uncaught and the value thrown, an Error as its
+; name and message.  A syntax error from the parser names where in SRC it
+; is; an error from x-lang itself, a defect here, names its label.
+(def javascript-uncaught-text
+  (fn (_ e src)
+    (let ((label (guard (_ ()) (Err label e))))
+      (match
+        ((not (List includes? label %s-js-labels))
+         (Str8 append "x-javascript internal error: " (Str8 str label) ": "
+           (guard (_ "") (let ((m (Err text e))) (if (str? m) m (Str8 str m))))))
+        ((if (eq? label (lit js-syntax)) (number? (e data)) #f)
+         (Str8 append "Uncaught SyntaxError: " (Err text e) " (" (%s-position src (e data)) ")"))
+        (#t
+         (let ((v (javascript-error-value e)))
+           (Str8 append "Uncaught "
+             (if (if (javascript-object? v) (eq? (javascript-class v) (lit Error)) #f)
+               (guard (_ (javascript-inspect v)) (javascript-string->utf8 (javascript-to-string v)))
+               (javascript-inspect v)))))))))
+
+(provide javascript/script javascript-run javascript-uncaught-text)

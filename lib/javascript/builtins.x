@@ -1,0 +1,768 @@
+; # x-javascript -- JavaScript on x-lang
+;
+; ## lib/javascript/builtins.x -- the standard built-in objects
+;
+; @author [Jon Ruttan](jonruttan@gmail.com)
+; @copyright 2026 Jon Ruttan
+; @license MIT No Attribution (MIT-0)
+;
+; Clauses 18 to 21, a part at a time: the global object's values and
+; functions, Object, Function, Boolean, the Error constructors, Number,
+; Math, String and Array.  Each built-in is an x function of THIS and the
+; argument list, made a function object by javascript-native.
+
+(module javascript/builtins)
+(import x/type/list)
+(import x/type/str)
+(import x/type/vector)
+(import x/num/float Float float-of f-add f-sub f-div f-eq f-lt)
+(import x/core/doors int+ int- int< int= int& str->sym)
+(import javascript/string
+  javascript-string? javascript-string-of-units javascript-string-of-utf8 javascript-string-units javascript-string-length
+  javascript-string-unit javascript-string-slice javascript-string-concat javascript-string<? javascript-string->utf8)
+(import javascript/number
+  javascript-int? javascript-number? javascript-canon javascript-nan javascript-nan? javascript-infinity
+  javascript-minus-infinity javascript-minus-zero javascript-finite? javascript-minus-zero? javascript-add javascript-mul
+  javascript-negate javascript-number->string javascript-num<)
+(import javascript/object
+  javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object?
+  javascript-object-make javascript-class javascript-proto javascript-proto-set! javascript-internal javascript-internal-set!
+  javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set! javascript-callable? javascript-constructor?
+  javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-throw-range javascript-key->string
+  javascript-flags-all javascript-data? javascript-prop-value javascript-prop-getter javascript-prop-setter javascript-prop-flags
+  javascript-prop-enumerable? javascript-own javascript-define! javascript-define-accessor! javascript-own-keys
+  javascript-extensible? javascript-prevent-extensions! javascript-array-set-length!
+  javascript-call javascript-construct javascript-object-has? javascript-object-delete!)
+(import javascript/runtime
+  javascript-boolean? javascript-truthy? javascript-to-number javascript-to-string javascript-to-object javascript-to-key
+  javascript-to-integer javascript-to-int32 javascript-to-uint32 javascript-string->number javascript-get javascript-put! javascript-strict-equal?
+  javascript-key->text)
+(import javascript/realm
+  javascript-flags-method javascript-object-prototype javascript-function-prototype javascript-global-object
+  javascript-object-new javascript-native javascript-method! javascript-array-prototype javascript-array-of javascript-array-list)
+
+(def %b-key (fn (_ s) (str->sym s)))
+(def %b-arg (fn (self args i) (if (null? args) javascript-undefined (if (int= i 0) (first args) (self (rest args) (int- i 1))))))
+(def %b-max (fn (_ a b) (if (int< a b) b a)))
+(def %b-min (fn (_ a b) (if (int< a b) a b)))
+(def %b-bit? (fn (_ flags bit) (not (int= 0 (int& flags bit)))))
+
+; A constructor NAME with PROTO as its prototype: CALL when called, MAKE
+; when constructed, the two wired to each other
+(def %b-constructor
+  (fn (_ name length proto call make)
+    (let ((f (javascript-native name length call)))
+      (unless (null? make) (javascript-construct-slot-set! f make))
+      (javascript-define! f (%b-key "prototype") proto 0)
+      (javascript-define! proto (%b-key "constructor") f javascript-flags-method)
+      (javascript-define! javascript-global-object (%b-key name) f javascript-flags-method)
+      (javascript-intrinsic-set! (str->sym name) f)
+      f)))
+
+; The prototype a constructor's new target gives the object it makes
+(def %b-proto-from
+  (fn (_ nt fallback)
+    (let ((p (javascript-get nt (%b-key "prototype"))))
+      (if (javascript-object? p) p fallback))))
+
+; --- the global object's values (18.1) and functions (18.2) ---------------------
+
+(javascript-define! javascript-global-object (%b-key "NaN") javascript-nan 0)
+(javascript-define! javascript-global-object (%b-key "Infinity") javascript-infinity 0)
+(javascript-define! javascript-global-object (%b-key "undefined") javascript-undefined 0)
+
+(javascript-method! javascript-global-object "isNaN" 1
+  (fn (_ this args) (javascript-nan? (javascript-to-number (%b-arg args 0)))))
+(javascript-method! javascript-global-object "isFinite" 1
+  (fn (_ this args) (javascript-finite? (javascript-to-number (%b-arg args 0)))))
+
+; parseInt (18.2.5)
+(def %b-digit
+  (fn (_ u) (match ((if (int< 47 u) (int< u 58) #f) (int- u 48))
+                   ((if (int< 64 u) (int< u 91) #f) (int- u 55))
+                   ((if (int< 96 u) (int< u 123) #f) (int- u 87))
+                   (#t 99))))
+(def %b-blank? (fn (_ u) (List includes? u (list 9 10 11 12 13 32 160 5760 8232 8233 8239 8287 12288 65279))))
+
+(javascript-method! javascript-global-object "parseInt" 2
+  (fn (_ this args)
+    (let ((us (List drop-while %b-blank? (javascript-string-units (javascript-to-string (%b-arg args 0)))))
+          (r0 (javascript-to-integer (%b-arg args 1))))
+      (let ((neg (if (pair? us) (int= (first us) 45) #f)))
+        (let ((us (if (if (pair? us) (if (int= (first us) 45) #t (int= (first us) 43)) #f) (rest us) us)))
+          (let ((hex (if (if (pair? us) (if (pair? (rest us)) (if (int= (first us) 48) (List includes? (first (rest us)) (list 120 88)) #f) #f) #f)
+                       (if (int= r0 0) #t (int= r0 16)) #f)))
+            (let ((radix (if hex 16 (if (int= r0 0) 10 r0)))
+                  (us (if hex (rest (rest us)) us)))
+              (if (if (int< radix 2) #t (int< 36 radix)) javascript-nan
+                (let ((digits (List take-while (fn (_ u) (int< (%b-digit u) radix)) us)))
+                  (if (null? digits) javascript-nan
+                    (let ((v (List fold (fn (_ acc u) (javascript-add (javascript-mul acc radix) (%b-digit u))) 0 digits)))
+                      (if neg (javascript-negate v) v))))))))))))
+
+(javascript-method! javascript-global-object "parseFloat" 1
+  (fn (_ this args)
+    (let ((us (List drop-while %b-blank? (javascript-string-units (javascript-to-string (%b-arg args 0))))))
+      ; the longest prefix that is a StrDecimalLiteral
+      (let ((best (List fold
+                    (fn (_ acc n)
+                      (let ((v (javascript-string->number (javascript-string-of-units (List take n us)))))
+                        (if (javascript-nan? v) acc v)))
+                    javascript-nan (List range 1 (int+ (List length us) 1)))))
+        best))))
+
+; --- Object (19.1) -------------------------------------------------------------------
+
+(def %b-object-proto javascript-object-prototype)
+
+(def %b-object
+  (%b-constructor "Object" 1 %b-object-proto
+    (fn (_ this args)
+      (let ((v (%b-arg args 0)))
+        (if (javascript-nullish? v) (javascript-object-new) (javascript-to-object v))))
+    (fn (_ args nt)
+      (let ((v (%b-arg args 0)))
+        (if (javascript-nullish? v) (javascript-object-make (lit Object) (%b-proto-from nt %b-object-proto)) (javascript-to-object v))))))
+
+(javascript-method! %b-object-proto "hasOwnProperty" 1
+  (fn (_ this args)
+    (let ((k (javascript-to-key (%b-arg args 0))))
+      (not (null? (javascript-own (javascript-to-object this) k))))))
+
+(javascript-method! %b-object-proto "isPrototypeOf" 1
+  (fn (_ this args)
+    (let ((v (%b-arg args 0)))
+      (if (not (javascript-object? v)) #f
+        (let ((o (javascript-to-object this)))
+          (let ((go (fn (self p) (match ((eq? p javascript-null) #f) ((eq? p o) #t) (#t (self (javascript-proto p)))))))
+            (go (javascript-proto v))))))))
+
+(javascript-method! %b-object-proto "propertyIsEnumerable" 1
+  (fn (_ this args)
+    (let ((p (javascript-own (javascript-to-object this) (javascript-to-key (%b-arg args 0)))))
+      (if (null? p) #f (javascript-prop-enumerable? p)))))
+
+(javascript-method! %b-object-proto "valueOf" 0 (fn (_ this args) (javascript-to-object this)))
+
+; Object.prototype.toString (19.1.3.6), the builtin tags of ES2015
+(javascript-method! %b-object-proto "toString" 0
+  (fn (_ this args)
+    (match
+      ((eq? this javascript-undefined) "[object Undefined]")
+      ((eq? this javascript-null) "[object Null]")
+      (#t (let ((o (javascript-to-object this)))
+            (let ((class (javascript-class o)))
+              (Str8 append "[object "
+                (match ((eq? class (lit Array)) "Array") ((eq? class (lit Function)) "Function")
+                       ((eq? class (lit Error)) "Error") ((eq? class (lit Boolean)) "Boolean")
+                       ((eq? class (lit Number)) "Number") ((eq? class (lit String)) "String")
+                       ((eq? class (lit Arguments)) "Arguments") ((eq? class (lit Date)) "Date")
+                       ((eq? class (lit RegExp)) "RegExp") (#t "Object"))
+                "]")))))))
+
+(javascript-method! %b-object-proto "toLocaleString" 0
+  (fn (_ this args) (javascript-call (javascript-get this (%b-key "toString")) this ())))
+
+(javascript-method! %b-object "getPrototypeOf" 1
+  (fn (_ this args) (javascript-proto (javascript-to-object (%b-arg args 0)))))
+
+(javascript-method! %b-object "setPrototypeOf" 2
+  (fn (_ this args)
+    (let ((o (%b-arg args 0)) (p (%b-arg args 1)))
+      (unless (if (javascript-object? p) #t (eq? p javascript-null))
+        (javascript-throw-type "Object prototype may only be an Object or null"))
+      (when (javascript-object? o) (javascript-proto-set! o p))
+      o)))
+
+; The own enumerable String keys of O, as Strings
+(def %b-enumerable-names
+  (fn (_ o)
+    (List map javascript-key->string
+      (List filter (fn (_ k) (if (symbol? k) (javascript-prop-enumerable? (javascript-own o k)) #f)) (javascript-own-keys o)))))
+
+(javascript-method! %b-object "keys" 1
+  (fn (_ this args) (javascript-array-of (%b-enumerable-names (javascript-to-object (%b-arg args 0))))))
+
+(javascript-method! %b-object "getOwnPropertyNames" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object (%b-arg args 0))))
+      (javascript-array-of (List map javascript-key->string (List filter symbol? (javascript-own-keys o)))))))
+
+; ToPropertyDescriptor (6.2.4.5) applied to O's own KEY, as DefineOwnProperty
+; does for an ordinary object: absent fields keep what the property had
+(def %b-define-from-descriptor!
+  (fn (_ o k desc)
+    (unless (javascript-object? desc) (javascript-throw-type "Property description must be an object"))
+    (let ((field (fn (_ name) (let ((key (%b-key name))) (if (javascript-object-has? desc key) (javascript-get desc key) ())))))
+      (let ((value (field "value")) (writable (field "writable")) (get (field "get")) (set (field "set"))
+            (enumerable (field "enumerable")) (configurable (field "configurable"))
+            (old (javascript-own o k)))
+        (when (if (null? old) (not (javascript-extensible? o)) #f)
+          (javascript-throw-type (Str8 append "Cannot define property " (javascript-string->utf8 (javascript-key->text k)) ", object is not extensible")))
+        (unless (if (null? old) #t (%b-bit? (javascript-prop-flags old) 4))
+          (javascript-throw-type (Str8 append "Cannot redefine property: " (javascript-string->utf8 (javascript-key->text k)))))
+        (let ((bit (fn (_ v b old-bit) (if (null? v) old-bit (if (javascript-truthy? v) b 0)))))
+          (let ((old-flags (if (null? old) 0 (javascript-prop-flags old))))
+            (let ((e (bit enumerable 2 (int& old-flags 2))) (c (bit configurable 4 (int& old-flags 4))))
+              (if (if (null? get) (null? set) #f)
+                (javascript-define! o k
+                  (if (null? value) (if (if (null? old) #f (javascript-data? old)) (javascript-prop-value old) javascript-undefined) value)
+                  (int+ (bit writable 1 (if (if (null? old) #f (javascript-data? old)) (int& old-flags 1) 0)) (int+ e c)))
+                (do (when (if (not (null? get)) (if (javascript-undefined? get) #f (not (javascript-callable? get))) #f)
+                      (javascript-throw-type "Getter must be a function"))
+                    (when (if (not (null? set)) (if (javascript-undefined? set) #f (not (javascript-callable? set))) #f)
+                      (javascript-throw-type "Setter must be a function"))
+                    (javascript-define-accessor! o k (if (null? get) javascript-undefined get) (if (null? set) javascript-undefined set) (int+ e c)))))))))))
+
+(javascript-method! %b-object "defineProperty" 3
+  (fn (_ this args)
+    (let ((o (%b-arg args 0)))
+      (unless (javascript-object? o) (javascript-throw-type "Object.defineProperty called on non-object"))
+      (%b-define-from-descriptor! o (javascript-to-key (%b-arg args 1)) (%b-arg args 2))
+      o)))
+
+(javascript-method! %b-object "getOwnPropertyDescriptor" 2
+  (fn (_ this args)
+    (let ((o (javascript-to-object (%b-arg args 0))))
+      (let ((p (javascript-own o (javascript-to-key (%b-arg args 1)))))
+        (if (null? p) javascript-undefined
+          (let ((d (javascript-object-new)) (flags (javascript-prop-flags p)))
+            (if (javascript-data? p)
+              (do (javascript-define! d (%b-key "value") (javascript-prop-value p) javascript-flags-all)
+                  (javascript-define! d (%b-key "writable") (%b-bit? flags 1) javascript-flags-all))
+              (do (javascript-define! d (%b-key "get") (javascript-prop-getter p) javascript-flags-all)
+                  (javascript-define! d (%b-key "set") (javascript-prop-setter p) javascript-flags-all)))
+            (javascript-define! d (%b-key "enumerable") (%b-bit? flags 2) javascript-flags-all)
+            (javascript-define! d (%b-key "configurable") (%b-bit? flags 4) javascript-flags-all)
+            d))))))
+
+(javascript-method! %b-object "create" 2
+  (fn (_ this args)
+    (let ((p (%b-arg args 0)))
+      (unless (if (javascript-object? p) #t (eq? p javascript-null))
+        (javascript-throw-type "Object prototype may only be an Object or null"))
+      (let ((o (javascript-object-make (lit Object) p)))
+        (let ((props (%b-arg args 1)))
+          (unless (javascript-undefined? props)
+            (let ((ps (javascript-to-object props)))
+              (List for-each (fn (_ k) (%b-define-from-descriptor! o k (javascript-get ps k)))
+                (List filter (fn (_ k) (javascript-prop-enumerable? (javascript-own ps k))) (javascript-own-keys ps))))))
+        o))))
+
+(javascript-method! %b-object "preventExtensions" 1
+  (fn (_ this args) (let ((o (%b-arg args 0))) (when (javascript-object? o) (javascript-prevent-extensions! o)) o)))
+(javascript-method! %b-object "isExtensible" 1
+  (fn (_ this args) (let ((o (%b-arg args 0))) (if (javascript-object? o) (javascript-extensible? o) #f))))
+
+; --- Function (19.2) ---------------------------------------------------------------
+
+(def %b-function-proto javascript-function-prototype)
+(%b-constructor "Function" 1 %b-function-proto
+  (fn (_ this args) (javascript-throw-type "Function: making code from text is not implemented yet"))
+  (fn (_ args nt) (javascript-throw-type "Function: making code from text is not implemented yet")))
+(javascript-define! %b-function-proto (%b-key "length") 0 4)
+(javascript-define! %b-function-proto (%b-key "name") "" 4)
+
+(javascript-method! %b-function-proto "call" 1
+  (fn (_ this args)
+    (javascript-call this (%b-arg args 0) (if (null? args) () (rest args)))))
+
+; CreateListFromArrayLike (7.3.17)
+(def %b-list-from-array-like
+  (fn (_ v)
+    (if (javascript-nullish? v) ()
+      (if (javascript-object? v) (javascript-array-list v)
+        (javascript-throw-type "CreateListFromArrayLike called on non-object")))))
+
+(javascript-method! %b-function-proto "apply" 2
+  (fn (_ this args)
+    (unless (javascript-callable? this) (javascript-throw-type "Function.prototype.apply was called on a non-function"))
+    (javascript-call this (%b-arg args 0) (%b-list-from-array-like (%b-arg args 1)))))
+
+; bind (19.2.3.2): a bound function exotic object (9.4.1)
+(javascript-method! %b-function-proto "bind" 1
+  (fn (_ this args)
+    (unless (javascript-callable? this) (javascript-throw-type "Bind must be called on a function"))
+    (let ((target this) (bound-this (%b-arg args 0)) (bound-args (if (null? args) () (rest args))))
+      (let ((f (javascript-object-make (lit Function) (javascript-proto target))))
+        (javascript-call-slot-set! f (fn (_ this args) (javascript-call target bound-this (List append bound-args args))))
+        (when (javascript-constructor? target)
+          (javascript-construct-slot-set! f
+            (fn (_ args nt) (javascript-construct target (List append bound-args args) (if (eq? nt f) target nt)))))
+        (javascript-internal-set! f (pair (lit bound) target))
+        (let ((len (javascript-get target (%b-key "length"))))
+          (javascript-define! f (%b-key "length")
+            (if (javascript-int? len) (let ((n (int- len (List length bound-args)))) (if (int< n 0) 0 n)) 0) 4))
+        (let ((name (javascript-get target (%b-key "name"))))
+          (javascript-define! f (%b-key "name") (javascript-string-concat "bound " (if (javascript-string? name) name "")) 4))
+        f))))
+
+(javascript-method! %b-function-proto "toString" 0
+  (fn (_ this args)
+    (unless (javascript-callable? this) (javascript-throw-type "Function.prototype.toString requires that 'this' be a Function"))
+    (let ((name (javascript-get this (%b-key "name"))))
+      (javascript-string-concat "function "
+        (javascript-string-concat (if (javascript-string? name) name "") "() { [native code] }")))))
+
+; --- Boolean (19.3) ----------------------------------------------------------------
+
+(def %b-boolean-proto (javascript-object-make (lit Boolean) %b-object-proto))
+(javascript-internal-set! %b-boolean-proto #f)
+(javascript-intrinsic-set! (lit BooleanPrototype) %b-boolean-proto)
+(%b-constructor "Boolean" 1 %b-boolean-proto
+  (fn (_ this args) (javascript-truthy? (%b-arg args 0)))
+  (fn (_ args nt)
+    (let ((o (javascript-object-make (lit Boolean) (%b-proto-from nt %b-boolean-proto))))
+      (javascript-internal-set! o (javascript-truthy? (%b-arg args 0)))
+      o)))
+
+; thisBooleanValue (19.3.3)
+(def %b-this-boolean
+  (fn (_ this)
+    (match
+      ((javascript-boolean? this) this)
+      ((if (javascript-object? this) (eq? (javascript-class this) (lit Boolean)) #f) (javascript-internal this))
+      (#t (javascript-throw-type "Boolean.prototype method called on incompatible receiver")))))
+
+(javascript-method! %b-boolean-proto "toString" 0 (fn (_ this args) (if (%b-this-boolean this) "true" "false")))
+(javascript-method! %b-boolean-proto "valueOf" 0 (fn (_ this args) (%b-this-boolean this)))
+
+; --- the Error constructors (19.5) ---------------------------------------------------
+
+(def %b-error-proto (javascript-object-make (lit Object) %b-object-proto))
+
+; An Error constructor NAME, its prototype's prototype PARENT
+(def %b-error-kind
+  (fn (_ name parent-proto parent-ctor)
+    (let ((proto (if (null? parent-proto) %b-error-proto (javascript-object-make (lit Object) parent-proto))))
+      (javascript-define! proto (%b-key "name") (javascript-string-of-utf8 name) javascript-flags-method)
+      (javascript-define! proto (%b-key "message") "" javascript-flags-method)
+      (let ((make (fn (_ args nt)
+                    (let ((o (javascript-object-make (lit Error) (%b-proto-from nt proto))))
+                      (let ((m (%b-arg args 0)))
+                        (unless (javascript-undefined? m)
+                          (javascript-define! o (%b-key "message") (javascript-to-string m) javascript-flags-method)))
+                      o))))
+        (let ((f (%b-constructor name 1 proto (fn (self this args) (make args (javascript-intrinsic (str->sym name)))) make)))
+          (unless (null? parent-ctor) (javascript-proto-set! f parent-ctor))
+          (javascript-intrinsic-set! (str->sym (Str8 append name "Prototype")) proto)
+          f)))))
+
+(def %b-error (%b-error-kind "Error" () ()))
+(List for-each (fn (_ n) (%b-error-kind n %b-error-proto %b-error))
+  (list "TypeError" "RangeError" "ReferenceError" "SyntaxError" "EvalError" "URIError"))
+
+; Error.prototype.toString (19.5.3.4)
+(javascript-method! %b-error-proto "toString" 0
+  (fn (_ this args)
+    (unless (javascript-object? this) (javascript-throw-type "Error.prototype.toString called on non-object"))
+    (let ((name (javascript-get this (%b-key "name"))) (msg (javascript-get this (%b-key "message"))))
+      (let ((n (if (javascript-undefined? name) "Error" (javascript-to-string name)))
+            (m (if (javascript-undefined? msg) "" (javascript-to-string msg))))
+        (match
+          ((int= (javascript-string-length n) 0) m)
+          ((int= (javascript-string-length m) 0) n)
+          (#t (javascript-string-concat n (javascript-string-concat ": " m))))))))
+
+; --- Number (20.1) -------------------------------------------------------------------
+
+(def %b-number-proto (javascript-object-make (lit Number) %b-object-proto))
+(javascript-internal-set! %b-number-proto 0)
+(javascript-intrinsic-set! (lit NumberPrototype) %b-number-proto)
+(def %b-number
+  (%b-constructor "Number" 1 %b-number-proto
+    (fn (_ this args) (if (null? args) 0 (javascript-to-number (first args))))
+    (fn (_ args nt)
+      (let ((o (javascript-object-make (lit Number) (%b-proto-from nt %b-number-proto))))
+        (javascript-internal-set! o (if (null? args) 0 (javascript-to-number (first args))))
+        o))))
+
+(def %b-this-number
+  (fn (_ this)
+    (match
+      ((javascript-number? this) this)
+      ((if (javascript-object? this) (eq? (javascript-class this) (lit Number)) #f) (javascript-internal this))
+      (#t (javascript-throw-type "Number.prototype method called on incompatible receiver")))))
+
+(javascript-method! %b-number-proto "valueOf" 0 (fn (_ this args) (%b-this-number this)))
+(javascript-method! %b-number-proto "toString" 1
+  (fn (_ this args)
+    (let ((n (%b-this-number this)) (r (%b-arg args 0)))
+      (if (if (javascript-undefined? r) #t (javascript-strict-equal? (javascript-to-integer r) 10))
+        (javascript-number->string n)
+        (javascript-throw-range "toString() radix other than 10 is not implemented yet")))))
+
+(javascript-define! %b-number (%b-key "NaN") javascript-nan 0)
+(javascript-define! %b-number (%b-key "POSITIVE_INFINITY") javascript-infinity 0)
+(javascript-define! %b-number (%b-key "NEGATIVE_INFINITY") javascript-minus-infinity 0)
+; 2^53 - 1 is exact in a double; canon makes it an int on a 64-bit word
+(def %b-safe-max (javascript-canon (f-sub (Float pow (float-of 2) (float-of 53)) (float-of 1))))
+(javascript-define! %b-number (%b-key "MAX_SAFE_INTEGER") %b-safe-max 0)
+(javascript-define! %b-number (%b-key "MIN_SAFE_INTEGER") (javascript-negate %b-safe-max) 0)
+(javascript-method! %b-number "isNaN" 1 (fn (_ this args) (javascript-nan? (%b-arg args 0))))
+(javascript-method! %b-number "isFinite" 1
+  (fn (_ this args) (let ((v (%b-arg args 0))) (if (javascript-number? v) (javascript-finite? v) #f))))
+(javascript-method! %b-number "isInteger" 1
+  (fn (_ this args)
+    (let ((v (%b-arg args 0)))
+      (if (javascript-int? v) #t
+        (if (javascript-number? v) (if (javascript-finite? v) (f-eq v (Float trunc v)) #f) #f)))))
+
+; --- Math (20.2) ---------------------------------------------------------------------
+
+(def %b-math (javascript-object-make (lit Math) %b-object-proto))
+(javascript-define! javascript-global-object (%b-key "Math") %b-math javascript-flags-method)
+(javascript-define! %b-math (%b-key "PI") (Float pi) 0)
+(javascript-define! %b-math (%b-key "E") (Float e) 0)
+
+(def %b-math-float
+  (fn (_ name f)
+    (javascript-method! %b-math name 1
+      (fn (_ this args)
+        (let ((n (javascript-to-number (%b-arg args 0))))
+          (javascript-canon (f (if (javascript-int? n) (float-of n) n))))))))
+
+(%b-math-float "floor" (fn (_ x) (Float floor x)))
+(%b-math-float "ceil" (fn (_ x) (Float ceil x)))
+(%b-math-float "sqrt" (fn (_ x) (Float sqrt x)))
+(%b-math-float "trunc" (fn (_ x) (Float trunc x)))
+(%b-math-float "sin" (fn (_ x) (Float sin x)))
+(%b-math-float "cos" (fn (_ x) (Float cos x)))
+(%b-math-float "exp" (fn (_ x) (Float exp x)))
+(%b-math-float "log" (fn (_ x) (Float log x)))
+
+(javascript-method! %b-math "abs" 1
+  (fn (_ this args)
+    (let ((n (javascript-to-number (%b-arg args 0))))
+      (if (javascript-int? n) (if (int< n 0) (int- 0 n) n) (javascript-canon (Float abs n))))))
+
+; Math.round (20.2.2.28): the nearest integer, a half rounding up
+(javascript-method! %b-math "round" 1
+  (fn (_ this args)
+    (let ((n (javascript-to-number (%b-arg args 0))))
+      (if (javascript-int? n) n
+        (if (javascript-finite? n)
+          (let ((r (Float floor (f-add n (f-div (float-of 1) (float-of 2))))))
+            (if (if (f-eq r (float-of 0)) (f-lt n (float-of 0)) #f) javascript-minus-zero (javascript-canon r)))
+          n)))))
+
+(def %b-extreme
+  (fn (_ name start better)
+    (javascript-method! %b-math name 2
+      (fn (_ this args)
+        (let ((ns (List map javascript-to-number args)))
+          (List fold (fn (_ acc n) (if (if (javascript-nan? acc) #t (javascript-nan? n)) javascript-nan (if (better n acc) n acc))) start ns))))))
+
+(%b-extreme "max" javascript-minus-infinity
+  (fn (_ n acc) (if (javascript-num< acc n) #t (if (javascript-minus-zero? acc) (if (javascript-int? n) (int= n 0) #f) #f))))
+(%b-extreme "min" javascript-infinity
+  (fn (_ n acc) (if (javascript-num< n acc) #t (if (javascript-minus-zero? n) (if (javascript-int? acc) (int= acc 0) #f) #f))))
+
+(javascript-method! %b-math "pow" 2
+  (fn (_ this args)
+    (let ((b (javascript-to-number (%b-arg args 0))) (e (javascript-to-number (%b-arg args 1))))
+      (javascript-canon (Float pow (if (javascript-int? b) (float-of b) b) (if (javascript-int? e) (float-of e) e))))))
+
+; --- String (21.1) -------------------------------------------------------------------
+
+(def %b-string-proto (javascript-object-make (lit String) %b-object-proto))
+(javascript-internal-set! %b-string-proto "")
+(javascript-define! %b-string-proto (%b-key "length") 0 0)
+(javascript-intrinsic-set! (lit StringPrototype) %b-string-proto)
+(def %b-string
+  (%b-constructor "String" 1 %b-string-proto
+    (fn (_ this args) (if (null? args) "" (javascript-to-string (first args))))
+    (fn (_ args nt)
+      (let ((s (if (null? args) "" (javascript-to-string (first args)))))
+        (let ((o (javascript-object-make (lit String) (%b-proto-from nt %b-string-proto))))
+          (javascript-internal-set! o s)
+          (javascript-define! o (%b-key "length") (javascript-string-length s) 0)
+          o)))))
+
+; thisStringValue (21.1.3), and RequireObjectCoercible then ToString for
+; the generic methods
+(def %b-this-string
+  (fn (_ this)
+    (if (javascript-nullish? this) (javascript-throw-type "String.prototype method called on null or undefined")
+      (javascript-to-string this))))
+
+(def %b-string-value
+  (fn (_ this)
+    (match
+      ((javascript-string? this) this)
+      ((if (javascript-object? this) (eq? (javascript-class this) (lit String)) #f) (javascript-internal this))
+      (#t (javascript-throw-type "String.prototype.toString requires that 'this' be a String")))))
+
+(javascript-method! %b-string-proto "toString" 0 (fn (_ this args) (%b-string-value this)))
+(javascript-method! %b-string-proto "valueOf" 0 (fn (_ this args) (%b-string-value this)))
+
+(javascript-method! %b-string "fromCharCode" 1
+  (fn (_ this args) (javascript-string-of-units (List map (fn (_ a) (int& (javascript-to-int32 a) 65535)) args))))
+
+; A position argument clamped into 0..LEN
+(def %b-clamp (fn (_ v len) (let ((i (javascript-to-integer v))) (if (javascript-int? i) (if (int< i 0) 0 (if (int< len i) len i)) (if (javascript-num< i 0) 0 len)))))
+
+(javascript-method! %b-string-proto "charAt" 1
+  (fn (_ this args)
+    (let ((s (%b-this-string this)) (i (javascript-to-integer (%b-arg args 0))))
+      (if (if (javascript-int? i) (if (int< i 0) #f (int< i (javascript-string-length s))) #f)
+        (javascript-string-slice s i (int+ i 1)) ""))))
+
+(javascript-method! %b-string-proto "charCodeAt" 1
+  (fn (_ this args)
+    (let ((s (%b-this-string this)) (i (javascript-to-integer (%b-arg args 0))))
+      (if (if (javascript-int? i) (if (int< i 0) #f (int< i (javascript-string-length s))) #f)
+        (javascript-string-unit s i) javascript-nan))))
+
+; The first index at or past FROM where NEEDLE's units start in HAY's, nil when none
+(def %b-index-of
+  (fn (_ hay needle from)
+    (let ((h (javascript-string-length hay)) (n (javascript-string-length needle)))
+      (let ((at? (fn (_ i) (List all? (fn (_ k) (int= (javascript-string-unit hay (int+ i k)) (javascript-string-unit needle k))) (List range 0 n)))))
+        (let ((go (fn (self i) (if (int< (int- h n) i) () (if (at? i) i (self (int+ i 1)))))))
+          (go from))))))
+
+(javascript-method! %b-string-proto "indexOf" 1
+  (fn (_ this args)
+    (let ((s (%b-this-string this)) (needle (javascript-to-string (%b-arg args 0))))
+      (let ((r (%b-index-of s needle (%b-clamp (%b-arg args 1) (javascript-string-length s)))))
+        (if (null? r) -1 r)))))
+
+(javascript-method! %b-string-proto "slice" 2
+  (fn (_ this args)
+    (let ((s (%b-this-string this)))
+      (let ((len (javascript-string-length s)))
+        (let ((rel (fn (_ v d) (if (javascript-undefined? v) d
+                                 (let ((i (javascript-to-integer v)))
+                                   (if (javascript-int? i) (if (int< i 0) (%b-max 0 (int+ len i)) (%b-min i len))
+                                     (if (javascript-num< i 0) 0 len)))))))
+          (let ((from (rel (%b-arg args 0) 0)) (to (rel (%b-arg args 1) len)))
+            (if (int< from to) (javascript-string-slice s from to) "")))))))
+
+(javascript-method! %b-string-proto "substring" 2
+  (fn (_ this args)
+    (let ((s (%b-this-string this)))
+      (let ((len (javascript-string-length s)))
+        (let ((a (%b-clamp (%b-arg args 0) len))
+              (b (if (javascript-undefined? (%b-arg args 1)) len (%b-clamp (%b-arg args 1) len))))
+          (javascript-string-slice s (%b-min a b) (%b-max a b)))))))
+
+(def %b-case-map
+  (fn (_ name lo hi delta)
+    (javascript-method! %b-string-proto name 0
+      (fn (_ this args)
+        (javascript-string-of-units
+          (List map (fn (_ u) (if (if (int< (int- lo 1) u) (int< u (int+ hi 1)) #f) (int+ u delta) u))
+            (javascript-string-units (%b-this-string this))))))))
+(%b-case-map "toUpperCase" 97 122 -32)
+(%b-case-map "toLowerCase" 65 90 32)
+
+(javascript-method! %b-string-proto "trim" 0
+  (fn (_ this args)
+    (let ((us (javascript-string-units (%b-this-string this))))
+      (javascript-string-of-units (List reverse (List drop-while %b-blank? (List reverse (List drop-while %b-blank? us))))))))
+
+(javascript-method! %b-string-proto "split" 2
+  (fn (_ this args)
+    (let ((s (%b-this-string this)) (sep (%b-arg args 0)))
+      (if (javascript-undefined? sep) (javascript-array-of (list s))
+        (let ((sep (javascript-to-string sep)))
+          (let ((n (javascript-string-length s)) (m (javascript-string-length sep)))
+            (if (int= m 0)
+              (javascript-array-of (List map (fn (_ i) (javascript-string-slice s i (int+ i 1))) (List range 0 n)))
+              (let ((go (fn (self from acc)
+                          (let ((at (%b-index-of s sep from)))
+                            (if (null? at) (List reverse (pair (javascript-string-slice s from n) acc))
+                              (self (int+ at m) (pair (javascript-string-slice s from at) acc)))))))
+                (javascript-array-of (go 0 ()))))))))))
+
+(javascript-method! %b-string-proto "concat" 1
+  (fn (_ this args)
+    (List fold (fn (_ acc a) (javascript-string-concat acc (javascript-to-string a))) (%b-this-string this) args)))
+
+; --- Array (22.1) --------------------------------------------------------------------
+
+(def %b-array-proto javascript-array-prototype)
+; Array (22.1.1): one Number argument is a length, which ToUint32 must keep
+(def %b-array-make
+  (fn (_ args)
+    (if (if (pair? args) (if (null? (rest args)) (javascript-number? (first args)) #f) #f)
+      (let ((n (first args)))
+        (unless (javascript-strict-equal? (javascript-to-uint32 n) n) (javascript-throw-range "Invalid array length"))
+        (let ((a (javascript-array-of ()))) (javascript-array-set-length! a n) a))
+      (javascript-array-of args))))
+
+(def %b-array
+  (%b-constructor "Array" 1 %b-array-proto
+    (fn (_ this args) (%b-array-make args))
+    (fn (_ args nt) (%b-array-make args))))
+
+(javascript-method! %b-array "isArray" 1
+  (fn (_ this args) (let ((v (%b-arg args 0))) (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f))))
+
+(def %b-length (fn (_ o) (let ((n (javascript-to-integer (javascript-get o (%b-key "length"))))) (if (javascript-int? n) (if (int< n 0) 0 n) 0))))
+(def %b-index-key (fn (_ i) (str->sym (Str8 str i))))
+
+(javascript-method! %b-array-proto "push" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((n (List fold (fn (_ i v) (do (javascript-put! o (%b-index-key i) v #t) (int+ i 1))) (%b-length o) args)))
+        (javascript-put! o (%b-key "length") n #t)
+        n))))
+
+(javascript-method! %b-array-proto "pop" 0
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((n (%b-length o)))
+        (if (int= n 0) (do (javascript-put! o (%b-key "length") 0 #t) javascript-undefined)
+          (let ((v (javascript-get o (%b-index-key (int- n 1)))))
+            (javascript-object-delete! o (%b-index-key (int- n 1)))
+            (javascript-put! o (%b-key "length") (int- n 1) #t)
+            v))))))
+
+; The elements of O, holes as undefined, as Array.prototype's methods read them
+(def %b-elements (fn (_ o) (List map (fn (_ i) (javascript-get o (%b-index-key i))) (List range 0 (%b-length o)))))
+
+(javascript-method! %b-array-proto "join" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)) (sep (%b-arg args 0)))
+      (let ((sep (if (javascript-undefined? sep) "," (javascript-to-string sep))))
+        (let ((parts (List map (fn (_ v) (if (javascript-nullish? v) "" (javascript-to-string v))) (%b-elements o))))
+          (if (null? parts) ""
+            (List fold (fn (_ acc p) (javascript-string-concat acc (javascript-string-concat sep p))) (first parts) (rest parts))))))))
+
+(javascript-method! %b-array-proto "toString" 0
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((j (javascript-get o (%b-key "join"))))
+        (if (javascript-callable? j) (javascript-call j o ())
+          (javascript-call (javascript-get %b-object-proto (%b-key "toString")) o ()))))))
+
+(javascript-method! %b-array-proto "indexOf" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)) (x (%b-arg args 0)))
+      (let ((n (%b-length o)))
+        (let ((go (fn (self i)
+                    (if (int< i n)
+                      (let ((k (%b-index-key i)))
+                        (if (if (javascript-object-has? o k) (javascript-strict-equal? (javascript-get o k) x) #f) i (self (int+ i 1))))
+                      -1))))
+          (go (%b-clamp (%b-arg args 1) n)))))))
+
+; V as text for a message, or "value" when converting it throws
+(def %b-show (fn (_ v) (guard (_ "value") (javascript-string->utf8 (javascript-to-string v)))))
+
+; The callback on each element of THIS that is there, with its index and
+; the object; STEP sees the index, the element and what the callback answered
+(def %b-each
+  (fn (_ this args step)
+    (let ((o (javascript-to-object this)) (f (%b-arg args 0)) (t (%b-arg args 1)))
+      (unless (javascript-callable? f) (javascript-throw-type (Str8 append (%b-show f) " is not a function")))
+      (let ((n (%b-length o)))
+        (List for-each
+          (fn (_ i)
+            (let ((k (%b-index-key i)))
+              (when (javascript-object-has? o k)
+                (let ((v (javascript-get o k)))
+                  (step i v (javascript-call f t (list v i o)))))))
+          (List range 0 n))))))
+
+(javascript-method! %b-array-proto "forEach" 1
+  (fn (_ this args) (%b-each this args (fn (_ i v r) ())) javascript-undefined))
+
+(javascript-method! %b-array-proto "map" 1
+  (fn (_ this args)
+    (let ((out (javascript-array-of ())))
+      (javascript-array-set-length! out (%b-length (javascript-to-object this)))
+      (%b-each this args (fn (_ i v r) (javascript-define! out (%b-index-key i) r javascript-flags-all)))
+      out)))
+
+(javascript-method! %b-array-proto "filter" 1
+  (fn (_ this args)
+    (let ((kept ()))
+      (%b-each this args (fn (_ i v r) (when (javascript-truthy? r) (set! kept (pair v kept)))))
+      (javascript-array-of (List reverse kept)))))
+
+(javascript-method! %b-array-proto "some" 1
+  (fn (_ this args)
+    (let ((hit #f))
+      (%b-each this args (fn (_ i v r) (when (javascript-truthy? r) (set! hit #t))))
+      hit)))
+
+(javascript-method! %b-array-proto "every" 1
+  (fn (_ this args)
+    (let ((ok #t))
+      (%b-each this args (fn (_ i v r) (unless (javascript-truthy? r) (set! ok #f))))
+      ok)))
+
+(javascript-method! %b-array-proto "reduce" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)) (f (%b-arg args 0)))
+      (unless (javascript-callable? f) (javascript-throw-type "reduce callback is not a function"))
+      (let ((present (List filter (fn (_ i) (javascript-object-has? o (%b-index-key i))) (List range 0 (%b-length o)))))
+        (let ((start (if (pair? (rest args)) (first (rest args))
+                       (if (null? present) (javascript-throw-type "Reduce of empty array with no initial value")
+                         (javascript-get o (%b-index-key (first present))))))
+              (from (if (pair? (rest args)) present (rest present))))
+          (List fold (fn (_ acc i) (javascript-call f javascript-undefined (list acc (javascript-get o (%b-index-key i)) i o))) start from))))))
+
+(javascript-method! %b-array-proto "slice" 2
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((len (%b-length o)))
+        (let ((rel (fn (_ v d) (if (javascript-undefined? v) d
+                                 (let ((i (javascript-to-integer v)))
+                                   (if (javascript-int? i) (if (int< i 0) (%b-max 0 (int+ len i)) (%b-min i len))
+                                     (if (javascript-num< i 0) 0 len)))))))
+          (let ((from (rel (%b-arg args 0) 0)) (to (rel (%b-arg args 1) len)))
+            (javascript-array-of (List map (fn (_ i) (javascript-get o (%b-index-key i))) (if (int< from to) (List range from to) ())))))))))
+
+(javascript-method! %b-array-proto "concat" 1
+  (fn (_ this args)
+    (javascript-array-of
+      (List fold
+        (fn (_ acc v)
+          (List append acc
+            (if (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f) (%b-elements v) (list v))))
+        () (pair (javascript-to-object this) args)))))
+
+(javascript-method! %b-array-proto "reverse" 0
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((vs (List reverse (%b-elements o))))
+        (List fold (fn (_ i v) (do (javascript-put! o (%b-index-key i) v #t) (int+ i 1))) 0 vs)
+        o))))
+
+(javascript-method! %b-array-proto "shift" 0
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((vs (%b-elements o)))
+        (if (null? vs) (do (javascript-put! o (%b-key "length") 0 #t) javascript-undefined)
+          (do (List fold (fn (_ i v) (do (javascript-put! o (%b-index-key i) v #t) (int+ i 1))) 0 (rest vs))
+              (javascript-object-delete! o (%b-index-key (int- (List length vs) 1)))
+              (javascript-put! o (%b-key "length") (int- (List length vs) 1) #t)
+              (first vs)))))))
+
+(javascript-method! %b-array-proto "unshift" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((vs (List append args (%b-elements o))))
+        (List fold (fn (_ i v) (do (javascript-put! o (%b-index-key i) v #t) (int+ i 1))) 0 vs)
+        (javascript-put! o (%b-key "length") (List length vs) #t)
+        (List length vs)))))
+
+; sort (22.1.3.24): undefined last, then by the comparator or by String order
+(javascript-method! %b-array-proto "sort" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)) (cmp (%b-arg args 0)))
+      (let ((vs (%b-elements o)))
+        (let ((defined (List filter (fn (_ v) (not (javascript-undefined? v))) vs))
+              (undefs (List filter javascript-undefined? vs)))
+          (let ((less (if (javascript-undefined? cmp)
+                        (fn (_ a b) (javascript-string<? (javascript-to-string a) (javascript-to-string b)))
+                        (fn (_ a b) (javascript-num< (javascript-to-number (javascript-call cmp javascript-undefined (list a b))) 0)))))
+            (List fold (fn (_ i v) (do (javascript-put! o (%b-index-key i) v #t) (int+ i 1))) 0
+              (List append (List sort less defined) undefs))
+            o))))))
+
+(provide javascript/builtins)
