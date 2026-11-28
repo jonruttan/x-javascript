@@ -1,0 +1,91 @@
+# x-javascript — JavaScript on x-lang
+
+JavaScript on [x-lang](https://github.com/jonruttan/x-lang), loaded as a
+lang: ECMA-262 6th edition (ECMAScript 2015) first, its programs printing
+through node's `console`.
+
+    x -l javascript                 # a prompt, node's: > and ...
+    x -l javascript -f prog.js      # prog.js run as a Script
+
+    > [1, 2, 3].map(x => x * 2)
+    [ 2, 4, 6 ]
+
+## Status
+
+Pre-release: no release has been cut. Paired with x-lang v0.65.0
+(`bundle.xon` is the checkable row).
+
+In this first part of ES2015:
+
+- **Source text.** The lexical grammar of clause 11: every punctuator,
+  numeric literals (`0x`, `0o`, `0b`, legacy octal outside strict code),
+  string escapes (`\u{...}` included), template literals, comments,
+  automatic semicolon insertion and its restricted productions.
+- **Values.** undefined, null, Boolean, Number and String, a String's
+  units UTF-16. A Number is an x integer while it is one exactly, a
+  double otherwise; -0, NaN and the infinities are doubles.
+- **Statements.** `var`, `let` and `const` with the temporal dead zone,
+  a `let` loop binding each iteration afresh; `if`, `for`, `for-in`,
+  `while`, `do`, `switch`, labels with `break` and `continue`, `try`,
+  `catch` and `finally`, `throw`, `"use strict"`.
+- **Functions.** Declarations hoisted, expressions, arrows with the
+  enclosing `this`, default and rest parameters, spread arguments and
+  array elements, `arguments`, `new`, and names given by bindings and
+  keys.
+- **Objects.** Literals with shorthand, computed keys, methods, getters
+  and setters; prototypes; property attributes.
+- **Built-ins.** `Object` (`keys`, `create`, `defineProperty`,
+  `getOwnPropertyDescriptor`, `getOwnPropertyNames`, `getPrototypeOf`,
+  `setPrototypeOf`, `preventExtensions`), `Function.prototype` (`call`,
+  `apply`, `bind`), `Boolean`, `Number`, `Math`, `String.prototype`'s
+  common methods, `Array` and its common methods, the `Error`
+  constructors, `parseInt`, `parseFloat`, `isNaN`, `isFinite`.
+- **console.** `log`, `info`, `debug`, `error` and `warn`, formatting as
+  node's `util.format` and `util.inspect` do with their defaults: depth
+  2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
+
+Not yet: classes, destructuring, `for-of` and iterators, generators,
+Symbol's well-known symbols, `Map`, `Set`, `WeakMap`, `Promise`,
+`Proxy`, `Reflect`, typed arrays, `RegExp`, `JSON`, modules, tagged
+templates.
+
+Where it differs from node:
+
+- **Errors** carry no stack, so an Error prints as node prints one
+  without a stack: `[RangeError: bad]`. An error that leaves a Script
+  prints `Uncaught RangeError: bad` on standard error, and the run exits
+  with status 1.
+- **Numbers** print with the platform's 15 significant digits, so
+  `0.1 + 0.2` prints `0.3`, where Number::toString's shortest
+  round-trip form is `0.30000000000000004`.
+
+## Layout
+
+    lib/javascript/
+      bytes.x      a text's bytes as integers
+      lex.x        source text to tokens
+      parse.x      tokens to the syntax tree
+      compile.x    the syntax tree to x forms
+      string.x     Strings, their UTF-16 units
+      number.x     Numbers, their arithmetic and their text
+      object.x     objects, properties, [[Get]] and [[Set]]
+      runtime.x    the abstract operations and the operators
+      realm.x      the intrinsics' roots and the global environment
+      builtins.x   the standard built-in objects
+      console.x    console, util.format and util.inspect
+      script.x     a Script parsed, compiled and run
+      repl.x       the prompt and the batch run
+      run.x        the entry
+
+## Tests
+
+    make test       # every spec
+    make check      # the suite against tests/contract/known-failures.txt
+    make card       # docs/card.md held to its format, its programs run
+
+The run specs' expectations are node's output for the same Script, run
+by `vm.runInThisContext`.
+
+## Licence
+
+MIT No Attribution (MIT-0).
