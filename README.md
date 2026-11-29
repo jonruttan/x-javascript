@@ -40,6 +40,10 @@ Of ES2015 so far:
 - **Classes.** Declarations and expressions, `extends` (a built-in
   among them, or `null`), `super` calls and `super` properties,
   accessors, static and computed members.
+- **Iteration.** `Symbol`, with `Symbol.iterator` and
+  `Symbol.toStringTag`; the iteration protocol under `for-of`, spread
+  and array patterns, an iterator left early closed through its
+  `return`; the Array and String iterators, `Array.from`, `Array.of`.
 - **Built-ins.** `Object` (`keys`, `create`, `defineProperty`,
   `getOwnPropertyDescriptor`, `getOwnPropertyNames`, `getPrototypeOf`,
   `setPrototypeOf`, `preventExtensions`), `Function.prototype` (`call`,
@@ -50,8 +54,8 @@ Of ES2015 so far:
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
-Not yet: `for-of` and iterators, generators,
-Symbol's well-known symbols, `Map`, `Set`, `WeakMap`, `Promise`,
+Not yet: generators, the other well-known symbols,
+`Map`, `Set`, `WeakMap`, `Promise`,
 `Proxy`, `Reflect`, typed arrays, `RegExp`, `JSON`, modules, tagged
 templates.
 
@@ -64,8 +68,6 @@ Where it differs from node:
 - **Numbers** print with the platform's 15 significant digits, so
   `0.1 + 0.2` prints `0.3`, where Number::toString's shortest
   round-trip form is `0.30000000000000004`.
-- **Array patterns** take an array, an arguments object or a String,
-  by index: iterators are not here yet.
 - **Error messages** that quote the source text, as V8's `x is not
   iterable`, name the value's kind in its place.
 
@@ -81,7 +83,9 @@ Where it differs from node:
       object.x     objects, properties, [[Get]] and [[Set]]
       runtime.x    the abstract operations and the operators
       realm.x      the intrinsics' roots and the global environment
+      iterate.x    the iteration protocol
       builtins.x   the standard built-in objects
+      iterators.x  Symbol and the built-in iterators
       console.x    console, util.format and util.inspect
       script.x     a Script parsed, compiled and run
       repl.x       the prompt and the batch run

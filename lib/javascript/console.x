@@ -26,7 +26,7 @@
   javascript-string? javascript-string-units javascript-string-of-units javascript-string-length javascript-string->utf8)
 (import javascript/number javascript-number? javascript-minus-zero? javascript-number->string)
 (import javascript/object
-  javascript-undefined javascript-undefined? javascript-null? javascript-object? javascript-symbol?
+  javascript-undefined javascript-undefined? javascript-null? javascript-object? javascript-symbol? javascript-symbol-to-string-tag
   javascript-symbol-description javascript-class javascript-proto javascript-internal javascript-callable?
   javascript-own javascript-own-keys javascript-data? javascript-prop-value javascript-prop-getter javascript-prop-setter
   javascript-prop-enumerable? javascript-array-index javascript-key->string javascript-define! javascript-call
@@ -263,10 +263,17 @@
                                ": " (%i-primitive (%i-context 0) (javascript-internal o)) "]")))
                    (if (null? keys) base (%i-raw ctx o level base "{" "}" keys #f constructor)))))
               (#t
-               (let ((open (if (if (not (null? constructor)) (Str8 =? constructor "Object") #f) "{"
-                             (Str8 append (%i-prefix constructor "Object" "") "{"))))
+               ; a String under Symbol.toStringTag follows the constructor's name, unless it is the name
+               (let ((tag (let ((t (javascript-get o javascript-symbol-to-string-tag)))
+                            (if (javascript-string? t)
+                              (let ((text (javascript-string->utf8 t)))
+                                (if (if (Str8 =? text "") #t (if (null? constructor) #f (Str8 =? constructor text))) ""
+                                  (Str8 append "[" text "] ")))
+                              ""))))
+               (let ((open (if (if (if (not (null? constructor)) (Str8 =? constructor "Object") #f) (Str8 =? tag "") #f) "{"
+                             (Str8 append (%i-prefix constructor "Object" "") tag "{"))))
                  (if (null? keys) (Str8 append open "}")
-                   (%i-raw ctx o level "" open "}" keys #f constructor)))))))))))
+                   (%i-raw ctx o level "" open "}" keys #f constructor))))))))))))
 
 (def %i-length
   (fn (_ o)
@@ -308,7 +315,7 @@
         (if array? str
           (Str8 append
             (match
-              ((javascript-symbol? k) (Str8 append "[" (%i-symbol k) "]"))
+              ((javascript-symbol? k) (%i-symbol k))
               ((eq? k %i-key-proto) "['__proto__']")
               (#t (let ((name (javascript-key->string k)))
                     (if (%i-identifier? name) (javascript-string->utf8 name) (%i-quote name)))))

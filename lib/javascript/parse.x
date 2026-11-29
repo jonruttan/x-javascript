@@ -762,8 +762,12 @@
               (let ((kind (if (eq? (first head) (lit var)) (first (rest head)) ()))
                     (target (if (eq? (first head) (lit var))
                               (first (first (first (rest (rest head)))))
-                              (first (rest head)))))
-                (unless (if (eq? (first head) (lit var)) #t (%p-target? target))
+                              ; an array or object literal there is the pattern it covers
+                              (if (if (eq? (first (first (rest head))) (lit array)) #t (eq? (first (first (rest head))) (lit object)))
+                                (%p-to-pattern p (first (rest head)))
+                                (first (rest head))))))
+                (unless (if (eq? (first head) (lit var)) #t
+                          (if (%p-target? target) #t (if (eq? (first target) (lit array-pattern)) #t (eq? (first target) (lit object-pattern)))))
                   (%p-fail p "Invalid left-hand side in for-loop"))
                 (let ((e (if of (%p-assignment p #t) (%p-expression p #t))))
                   (%p-expect! p ")")

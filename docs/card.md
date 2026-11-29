@@ -99,6 +99,32 @@ Dog { name: 'Rex', kind: 'dog' } Rex makes a sound: woof REX MAKES A SOUND: WOOF
 [class Dog extends Animal] true function
 ```
 
+## Iterators
+
+```javascript
+for (const [i, ch] of [...'ab'].entries()) console.log(i, ch)
+const range = {
+  from: 1, to: 3,
+  [Symbol.iterator]() {
+    let n = this.from, to = this.to;
+    return {
+      next: () => n <= to ? { value: n++, done: false } : { done: true }
+    };
+  }
+};
+const [first, ...others] = range;
+console.log([...range], first, others, Array.from(range, x => x * x))
+const tag = Symbol('tag');
+console.log({ [tag]: 1 }, typeof tag, [].values())
+```
+
+```output
+0 a
+1 b
+[ 1, 2, 3 ] 1 [ 2, 3 ] [ 1, 4, 9 ]
+{ Symbol(tag): 1 } symbol Object [Array Iterator] {}
+```
+
 ## Statements
 
 ```javascript
@@ -161,6 +187,5 @@ x is 42 and [ 1 ]
 | an Error printed   | no stack: `[RangeError: bad]`, node's stackless form  |
 | an uncaught error  | `Uncaught RangeError: bad` on stderr, exit status 1   |
 | a Number printed   | 15 significant digits: `0.1 + 0.2` prints `0.3`       |
-| not yet            | for-of, generators, Symbol, tagged templates          |
+| not yet            | generators, tagged templates, Symbol.hasInstance      |
 | not yet            | Map, Set, Promise, RegExp, JSON, modules, `%j` `%o`   |
-| an array pattern   | takes an array, an arguments object or a String       |

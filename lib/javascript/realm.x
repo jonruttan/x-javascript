@@ -29,7 +29,7 @@
 (import javascript/object
   javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object? javascript-object-make
   javascript-class javascript-proto javascript-internal javascript-internal-set! javascript-call-slot-set! javascript-construct-slot-set!
-  javascript-intrinsic javascript-intrinsic-set! javascript-callable? javascript-constructor?
+  javascript-intrinsic javascript-intrinsic-set! javascript-callable? javascript-constructor? javascript-symbol-iterator
   javascript-throw-type javascript-throw-reference
   javascript-key-of-string javascript-key->string javascript-array-index
   javascript-own javascript-define! javascript-define-accessor! javascript-own-keys javascript-data? javascript-prop-value
@@ -149,6 +149,8 @@
                     (do (javascript-define! o (str->sym (Str8 str i)) (first vs) javascript-flags-all)
                         (self (rest vs) (int+ i 1)))))))
         (go args 0))
+      ; its iterator is the arrays' (9.4.4.6)
+      (javascript-define! o javascript-symbol-iterator (javascript-intrinsic (lit ArrayValues)) javascript-flags-method)
       o)))
 
 ; --- the global environment ------------------------------------------------------

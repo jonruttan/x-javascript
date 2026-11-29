@@ -25,7 +25,8 @@
   javascript-minus-infinity javascript-minus-zero javascript-finite? javascript-minus-zero? javascript-add javascript-mul
   javascript-negate javascript-number->string javascript-num<)
 (import javascript/object
-  javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object?
+  javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object? javascript-symbol-to-string-tag
+  javascript-symbol?
   javascript-object-make javascript-class javascript-proto javascript-proto-set! javascript-internal javascript-internal-set!
   javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set! javascript-callable? javascript-constructor?
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-throw-range javascript-key->string
@@ -151,9 +152,12 @@
       ((eq? this javascript-undefined) "[object Undefined]")
       ((eq? this javascript-null) "[object Null]")
       (#t (let ((o (javascript-to-object this)))
-            (let ((class (javascript-class o)))
+            (let ((class (javascript-class o))
+                  ; a String under Symbol.toStringTag is the tag
+                  (tag (javascript-get o javascript-symbol-to-string-tag)))
               (Str8 append "[object "
-                (match ((eq? class (lit Array)) "Array") ((eq? class (lit Function)) "Function")
+                (match ((javascript-string? tag) (javascript-string->utf8 tag))
+                       ((eq? class (lit Array)) "Array") ((eq? class (lit Function)) "Function")
                        ((eq? class (lit Error)) "Error") ((eq? class (lit Boolean)) "Boolean")
                        ((eq? class (lit Number)) "Number") ((eq? class (lit String)) "String")
                        ((eq? class (lit Arguments)) "Arguments") ((eq? class (lit Date)) "Date")
@@ -471,7 +475,10 @@
 (javascript-intrinsic-set! (lit StringPrototype) %b-string-proto)
 (def %b-string
   (%b-constructor "String" 1 %b-string-proto
-    (fn (_ this args) (if (null? args) "" (javascript-to-string (first args))))
+    ; String(symbol) is its descriptive string, where ToString would throw (21.1.1.1)
+    (fn (_ this args)
+      (if (null? args) ""
+        (if (javascript-symbol? (first args)) (javascript-key->text (first args)) (javascript-to-string (first args)))))
     (fn (_ args nt)
       (let ((s (if (null? args) "" (javascript-to-string (first args)))))
         (let ((o (javascript-object-make (lit String) (%b-proto-from nt %b-string-proto))))

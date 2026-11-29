@@ -22,6 +22,7 @@
 (import javascript/runtime javascript-error-value javascript-to-string)
 (import javascript/string javascript-string->utf8)
 (import javascript/builtins)
+(import javascript/iterators)
 (import javascript/console javascript-inspect)
 
 ; (javascript-run SRC) -- SRC, UTF-8 text, run as a sloppy-mode Script: its
