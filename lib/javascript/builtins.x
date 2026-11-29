@@ -595,7 +595,7 @@
 (def %b-array
   (%b-constructor "Array" 1 %b-array-proto
     (fn (_ this args) (%b-array-make args))
-    (fn (_ args nt) (%b-array-make args))))
+    (fn (_ args nt) (let ((a (%b-array-make args))) (javascript-proto-set! a (%b-proto-from nt %b-array-proto)) a))))
 
 (javascript-method! %b-array "isArray" 1
   (fn (_ this args) (let ((v (%b-arg args 0))) (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f))))

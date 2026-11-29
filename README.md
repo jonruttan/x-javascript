@@ -15,7 +15,7 @@ through node's `console`.
 Pre-release: no release has been cut. Paired with x-lang v0.65.0
 (`bundle.xon` is the checkable row).
 
-In this first part of ES2015:
+Of ES2015 so far:
 
 - **Source text.** The lexical grammar of clause 11: every punctuator,
   numeric literals (`0x`, `0o`, `0b`, legacy octal outside strict code),
@@ -34,6 +34,12 @@ In this first part of ES2015:
   keys.
 - **Objects.** Literals with shorthand, computed keys, methods, getters
   and setters; prototypes; property attributes.
+- **Destructuring.** Array and object patterns in declarations,
+  parameters, catch clauses and assignments: defaults, holes, rests,
+  computed keys, nesting.
+- **Classes.** Declarations and expressions, `extends` (a built-in
+  among them, or `null`), `super` calls and `super` properties,
+  accessors, static and computed members.
 - **Built-ins.** `Object` (`keys`, `create`, `defineProperty`,
   `getOwnPropertyDescriptor`, `getOwnPropertyNames`, `getPrototypeOf`,
   `setPrototypeOf`, `preventExtensions`), `Function.prototype` (`call`,
@@ -44,7 +50,7 @@ In this first part of ES2015:
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
-Not yet: classes, destructuring, `for-of` and iterators, generators,
+Not yet: `for-of` and iterators, generators,
 Symbol's well-known symbols, `Map`, `Set`, `WeakMap`, `Promise`,
 `Proxy`, `Reflect`, typed arrays, `RegExp`, `JSON`, modules, tagged
 templates.
@@ -58,6 +64,10 @@ Where it differs from node:
 - **Numbers** print with the platform's 15 significant digits, so
   `0.1 + 0.2` prints `0.3`, where Number::toString's shortest
   round-trip form is `0.30000000000000004`.
+- **Array patterns** take an array, an arguments object or a String,
+  by index: iterators are not here yet.
+- **Error messages** that quote the source text, as V8's `x is not
+  iterable`, name the value's kind in its place.
 
 ## Layout
 

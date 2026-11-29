@@ -24,12 +24,12 @@
 (import x/type/dict)
 (import x/type/err)
 (import x/core/doors int+ int- int< int= str->sym)
-(import javascript/string javascript-string? javascript-string-concat javascript-string-length javascript-string-of-utf8)
+(import javascript/string javascript-string? javascript-string-concat javascript-string-length javascript-string-of-utf8 javascript-string->utf8)
 (import javascript/number javascript-int?)
 (import javascript/object
   javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object? javascript-object-make
   javascript-class javascript-proto javascript-internal javascript-internal-set! javascript-call-slot-set! javascript-construct-slot-set!
-  javascript-intrinsic javascript-intrinsic-set! javascript-callable?
+  javascript-intrinsic javascript-intrinsic-set! javascript-callable? javascript-constructor?
   javascript-throw-type javascript-throw-reference
   javascript-key-of-string javascript-key->string javascript-array-index
   javascript-own javascript-define! javascript-define-accessor! javascript-own-keys javascript-data? javascript-prop-value
@@ -242,6 +242,61 @@
 (def javascript-global-initialize!
   (fn (_ k v) (%js-global-lexical set! k v)))
 
+; --- classes (14.5.14) -----------------------------------------------------------
+
+; (javascript-make-class NAME LENGTH PARENT DERIVED? BODY) -- a class's
+; constructor: BODY an x function of THIS, the argument list and the new
+; target.  A base class makes its object and hands it to BODY; a derived
+; one hands BODY the hole, and BODY's super call fills it.  PARENT is the
+; value after extends, read only when DERIVED?.
+(def javascript-make-class
+  (fn (_ name length parent derived body)
+    (when derived
+      (unless (if (eq? parent javascript-null) #t (javascript-constructor? parent))
+        (javascript-throw-type
+          (Str8 append "Class extends value " (javascript-string->utf8 (javascript-to-string parent)) " is not a constructor or null"))))
+    (let ((inherits (if derived (not (eq? parent javascript-null)) #f)))
+      (let ((f (javascript-object-make (lit Function) (if inherits parent javascript-function-prototype)))
+            (proto (javascript-object-make (lit Object)
+                     (match
+                       ((not derived) javascript-object-prototype)
+                       ((not inherits) javascript-null)
+                       (#t (let ((pp (javascript-get parent %js-key-prototype)))
+                             (if (if (javascript-object? pp) #t (eq? pp javascript-null)) pp
+                               (javascript-throw-type "Class extends value does not have valid prototype property"))))))))
+        (javascript-call-slot-set! f
+          (fn (_ this args)
+            (javascript-throw-type
+              (Str8 append "Class constructor " (javascript-string->utf8 name) " cannot be invoked without 'new'"))))
+        (javascript-construct-slot-set! f
+          (if derived
+            (fn (_ args nt) (body javascript-tdz args nt))
+            (fn (_ args nt)
+              (let ((p (javascript-get nt %js-key-prototype)))
+                (let ((o (javascript-object-make (lit Object) (if (javascript-object? p) p javascript-object-prototype))))
+                  (let ((r (body o args nt)))
+                    (if (javascript-object? r) r o)))))))
+        (%js-name-length! f name length)
+        (javascript-define! proto %js-key-constructor f javascript-flags-method)
+        (javascript-define! f %js-key-prototype proto 0)
+        (javascript-internal-set! f (lit class))
+        f))))
+
+; Is F a class's constructor?
+(def javascript-class-constructor?
+  (fn (_ f) (if (javascript-callable? f) (eq? (javascript-internal f) (lit class)) #f)))
+
+; A getter or setter of a class body: configurable, not enumerable, the
+; other half kept when there is one
+(def javascript-class-accessor!
+  (fn (_ o k getter setter)
+    (let ((own (javascript-own o k)))
+      (let ((old-get (if (if (null? own) #f (not (javascript-data? own))) (Vector ref 0 own) javascript-undefined))
+            (old-set (if (if (null? own) #f (not (javascript-data? own))) (Vector ref 1 own) javascript-undefined)))
+        (javascript-define-accessor! o k
+          (if (null? getter) old-get getter) (if (null? setter) old-set setter) 4)
+        o))))
+
 ; --- what object literals, for-in and templates need ---------------------------
 
 ; A data property of an object literal (12.2.6.8)
@@ -293,4 +348,5 @@
   javascript-tdz javascript-tdz-check javascript-global-get javascript-global-typeof-value javascript-global-put!
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical!
   javascript-global-initialize!
+  javascript-make-class javascript-class-constructor? javascript-class-accessor!
   javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template)
