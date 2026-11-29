@@ -55,8 +55,13 @@
 
 (def %js-symbol-t (type-make "JS-SYMBOL" (list (pair (lit write) (fn (_ self) (display "#<symbol>"))))))
 (def javascript-symbol? (fn (_ x) (type? x %js-symbol-t)))
-(def javascript-symbol-make (fn (_ description) (type-make-instance %js-symbol-t description)))
-(def javascript-symbol-description (fn (_ s) (first s)))
+; A Symbol is its own cell, whatever its description: no two are one
+(def javascript-symbol-make (fn (_ description) (type-make-instance %js-symbol-t (Vector of description))))
+(def javascript-symbol-description (fn (_ s) (Vector ref 0 (first s))))
+
+; The well-known symbols in use (6.1.5.1)
+(def javascript-symbol-iterator (javascript-symbol-make "Symbol.iterator"))
+(def javascript-symbol-to-string-tag (javascript-symbol-make "Symbol.toStringTag"))
 
 ; --- objects -----------------------------------------------------------------
 
@@ -320,6 +325,7 @@
 (provide javascript/object
   javascript-undefined javascript-null javascript-undefined? javascript-null? javascript-nullish?
   javascript-symbol? javascript-symbol-make javascript-symbol-description
+  javascript-symbol-iterator javascript-symbol-to-string-tag
   javascript-object? javascript-object-make javascript-class javascript-proto javascript-proto-set!
   javascript-extensible? javascript-prevent-extensions!
   javascript-call-slot javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set!

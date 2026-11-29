@@ -32,12 +32,13 @@
 (import x/type/vector)
 (import x/type/err)
 (import x/core/doors int+ int- int< int= str->sym)
-(import javascript/string javascript-string? javascript-string-of-utf8 javascript-string-of-units javascript-string-units javascript-string->utf8)
+(import javascript/string javascript-string-of-utf8 javascript-string-concat)
 (import javascript/number javascript-int?)
 (import javascript/object
-  javascript-undefined javascript-null javascript-key-of-string javascript-key->string javascript-throw javascript-throw-type javascript-throw-reference)
+  javascript-undefined javascript-null javascript-key-of-string javascript-key->string javascript-throw javascript-throw-type javascript-throw-reference
+  javascript-symbol? javascript-symbol-description)
 (import javascript/runtime
-  javascript-typeof javascript-truthy? javascript-to-number javascript-to-string javascript-to-property-key javascript-to-object
+  javascript-typeof javascript-truthy? javascript-to-number javascript-to-property-key javascript-to-object
   javascript-get javascript-put! javascript-delete! javascript-in javascript-instanceof
   javascript-strict-equal? javascript-loose-equal?
   javascript-plus javascript-minus javascript-times javascript-divide javascript-remainder
@@ -45,14 +46,16 @@
   javascript-bit-and javascript-bit-or javascript-bit-xor javascript-bit-not javascript-shl javascript-sar javascript-shr
   javascript-less? javascript-greater? javascript-less-equal? javascript-greater-equal?
   javascript-error-value)
-(import javascript/object javascript-call javascript-construct javascript-object? javascript-class javascript-proto javascript-define! javascript-object-get)
+(import javascript/object javascript-call javascript-construct javascript-object? javascript-proto javascript-define! javascript-object-get)
 (import javascript/number javascript-add javascript-sub)
 (import javascript/realm
-  javascript-global-object javascript-object-new javascript-make-function javascript-hole javascript-array-of javascript-array-list
+  javascript-global-object javascript-object-new javascript-make-function javascript-hole javascript-array-of
   javascript-arguments-of javascript-tdz javascript-tdz-check javascript-global-get javascript-global-typeof-value javascript-global-put!
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical! javascript-global-initialize!
   javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template
   javascript-make-class javascript-class-accessor! javascript-flags-method)
+(import javascript/iterate
+  javascript-get-iterator javascript-iterator-step javascript-iterator-close javascript-iterable-list javascript-iterable-take)
 
 ; --- the context -------------------------------------------------------------
 ;
@@ -237,7 +240,7 @@
     (if (List any? (fn (_ a) (eq? (first a) (lit spread))) args)
       (pair List-append-all
         (List map (fn (_ a) (if (eq? (first a) (lit spread))
-                              (list javascript-array-list (%c-expr c (first (rest a))))
+                              (list javascript-iterable-list (%c-expr c (first (rest a))))
                               (list list (%c-expr c a))))
           args))
       (pair list (List map (fn (_ a) (%c-expr c a)) args)))))
@@ -272,8 +275,8 @@
 
 ; TARGET given the value of VALUE-FORM: a name initialized when INIT?, a
 ; name, property or element assigned otherwise; a pattern taken apart, its
-; parts given in turn.  An array pattern takes an array, an arguments
-; object or a String: iterators are not here yet.
+; parts given in turn.  An array pattern takes its values from the
+; value's iterator (13.3.3.6).
 (def %c-bind
   (fn (self c target value init)
     (let ((kind (first target)))
@@ -294,7 +297,12 @@
                                           (%c-default c (first (rest e)) (first (rest (rest e))) (list js-arg (lit %js-items) i))
                                           init)
                                         acc)))))))))
-            (list (lit let) (list (list (lit %js-items) (list js-iterable-list value)))
+            ; a rest takes every value; without one the iterator gives the pattern's count and is closed
+            (list (lit let)
+              (list (list (lit %js-items)
+                      (if (List any? (fn (_ e) (eq? (first e) (lit rest))) (first (rest target)))
+                        (list javascript-iterable-list value)
+                        (list javascript-iterable-take value (List length (first (rest target)))))))
               (pair (lit do) (List append (go (first (rest target)) 0 ()) (list ()))))))
         ((eq? kind (lit object-pattern))
           (let ((props (first (rest target))))
@@ -314,23 +322,6 @@
                       props)
                     (list ())))))))
         (#t (%c-assign-form c target value))))))
-
-; What an array pattern takes its elements from, as a list
-(def js-iterable-list
-  (fn (_ v)
-    (match
-      ((javascript-string? v)
-        (let ((go (fn (self us acc)
-                    (if (null? us) (List reverse acc)
-                      ; a surrogate pair is one element (21.1.5.2.1)
-                      (if (if (int< 55295 (first us)) (if (int< (first us) 56320) (if (null? (rest us)) #f (if (int< 56319 (first (rest us))) (int< (first (rest us)) 57344) #f)) #f) #f)
-                        (self (rest (rest us)) (pair (javascript-string-of-units (list (first us) (first (rest us)))) acc))
-                        (self (rest us) (pair (javascript-string-of-units (list (first us))) acc)))))))
-          (go (javascript-string-units v) ())))
-      ((if (javascript-object? v) (if (eq? (javascript-class v) (lit Array)) #t (eq? (javascript-class v) (lit Arguments))) #f)
-        (javascript-array-list v))
-      ((javascript-object? v) (javascript-throw-type "object is not iterable"))
-      (#t (javascript-throw-type (Str8 append (javascript-string->utf8 (javascript-to-string v)) " is not iterable"))))))
 
 ; What an object pattern takes its properties from (RequireObjectCoercible);
 ; NAME the pattern's first key when it is a name
@@ -710,6 +701,16 @@
           (lit %js-this)))
       (%c-fail "'super' keyword unexpected here"))))
 
+; A method's name from its key (14.3.9, SetFunctionName): a Symbol's is its
+; description in brackets
+(def js-method-name
+  (fn (_ key)
+    (if (javascript-symbol? key)
+      (let ((d (javascript-symbol-description key)))
+        (if (eq? d javascript-undefined) ""
+          (javascript-string-concat "[" (javascript-string-concat d "]"))))
+      (javascript-key->string key))))
+
 ; The constructor a class has when its body gives none (14.5.14)
 (def %c-default-constructor
   (fn (_ derived)
@@ -734,7 +735,7 @@
                       (key (lit %js-k))
                       (f (first (rest (rest (rest m))))))
                   (let ((made (list javascript-make-function
-                                (list javascript-key->string (lit %js-k))
+                                (list js-method-name (lit %js-k))
                                 (%c-expected-args (%c-fn-params f)) (%c-lit (lit method))
                                 (%c-function-form inner f #f () (list (lit method) home)))))
                     ; the key is read once, and names the function (14.3.9)
@@ -891,6 +892,46 @@
                         (list (lit if) (list javascript-for-in-live? (lit %js-obj) (lit %js-key)) visit next))))
               (list javascript-for-in-keys (lit %js-obj)))))))))
 
+; for (TARGET of ITERABLE) BODY (13.7.5.13): each value the iterator gives
+; goes to the target, a let or const target bound afresh for each.  A
+; break, a return or a throw out of the body closes the iterator.
+(def %c-for-of
+  (fn (_ c kind target iterable body labels)
+    (let ((lexical (if (if (str? kind) (not (str=? kind "var")) #f)
+                     (List map (fn (_ n) (pair n (if (str=? kind "const") (lit const) (lit let)))) (%c-pattern-names target))
+                     ())))
+      (let ((inner (if (null? lexical) c (%c-with-frame c lexical))))
+        (let ((step
+                (list (lit let)
+                  (list (list (lit %js-c)
+                          (list (lit guard)
+                            (list (lit %js-e) (list js-close-and-raise (lit %js-it) (lit %js-e)))
+                            (pair (lit do)
+                              (List append
+                                (List map (fn (_ l) (list (lit def) (%c-sym (first l)) (%c-lit javascript-tdz))) lexical)
+                                (list (%c-bind inner target (lit %js-item) (not (null? lexical)))
+                                      (%c-stmt inner body ())))))))
+                  (list (lit match)
+                    (list (list null? (lit %js-c)) (list (lit %js-loop)))
+                    (list (list js-continue-for? (lit %js-c) (%c-lit labels)) (list (lit %js-loop)))
+                    (list (list js-break-for? (lit %js-c) (%c-lit labels))
+                      (list (lit do) (list javascript-iterator-close (lit %js-it)) ()))
+                    (list #t (list (lit do) (list javascript-iterator-close (lit %js-it)) (lit %js-c)))))))
+          (list (lit let) (list (list (lit %js-it) (list javascript-get-iterator (%c-expr c iterable))))
+            (list (list (lit fn) (list (lit %js-loop))
+                    (list (lit let) (list (list (lit %js-next) (list javascript-iterator-step (lit %js-it))))
+                      (list (lit if) (list null? (lit %js-next)) ()
+                        ; a call an iteration, so a let target's binding is its own
+                        (list (list (lit fn) (list (lit _) (lit %js-item)) step)
+                          (list first (lit %js-next)))))))))))))
+
+; The iterator closed for an error leaving a for-of body, the error then
+; raised again; what closing raises is dropped for it (7.4.6)
+(def js-close-and-raise
+  (fn (_ record e)
+    (guard (_ ()) (javascript-iterator-close record))
+    (error e)))
+
 (set! %c-stmt
   (fn (self c s labels)
     (let ((kind (first s)))
@@ -928,7 +969,8 @@
           (%c-fail "a pattern in a for-in head is not implemented yet"))
         ((eq? kind (lit for-in))
           (%c-for-in c (first (rest s)) (first (rest (rest s))) (first (rest (rest (rest s)))) (first (rest (rest (rest (rest s))))) labels))
-        ((eq? kind (lit for-of)) (%c-fail "for-of is not implemented yet"))
+        ((eq? kind (lit for-of))
+          (%c-for-of c (first (rest s)) (first (rest (rest s))) (first (rest (rest (rest s)))) (first (rest (rest (rest (rest s))))) labels))
         ((eq? kind (lit return))
           (list pair (%c-lit (lit return)) (let ((e (first (rest s)))) (if (null? e) %c-undefined (%c-expr c e)))))
         ((eq? kind (lit break)) (%c-lit (pair (lit break) (first (rest s)))))
