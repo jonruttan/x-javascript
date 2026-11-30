@@ -23,6 +23,7 @@
 (import javascript/string javascript-string->utf8)
 (import javascript/builtins)
 (import javascript/iterators)
+(import javascript/generator)
 (import javascript/console javascript-inspect)
 
 ; (javascript-run SRC) -- SRC, UTF-8 text, run as a sloppy-mode Script: its

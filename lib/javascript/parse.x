@@ -128,10 +128,19 @@
 (def %js-strict-reserved
   (list "implements" "interface" "let" "package" "private" "protected" "public" "static" "yield"))
 
+; Is the innermost function a generator's body?  Its flag stands just
+; inside the function's own
+(def %p-in-generator?
+  (fn (_ p)
+    (eq? (List find (fn (_ f) (if (eq? f (lit function)) #t (eq? f (lit generator)))) (%p-flags p)) (lit generator))))
+
+; yield is reserved in a generator's body as in strict code (14.4.1)
 (def %p-reserved?
   (fn (_ p s)
-    (if (List any? (fn (_ r) (str=? r s)) %js-reserved) #t
-      (if (%p-strict? p) (List any? (fn (_ r) (str=? r s)) %js-strict-reserved) #f))))
+    (match
+      ((List any? (fn (_ r) (str=? r s)) %js-reserved) #t)
+      ((%p-strict? p) (List any? (fn (_ r) (str=? r s)) %js-strict-reserved))
+      (#t (if (str=? s "yield") (%p-in-generator? p) #f)))))
 
 ; An IdentifierReference or BindingIdentifier: a name no reserved word spells
 (def %p-identifier!
@@ -261,7 +270,8 @@
       (let ((split (%js-template-split text)))
         (list (lit template)
           (List map (fn (_ se) (javascript-cook text (first se) (rest se))) (first split))
-          (List map (fn (_ src) (javascript-parse-expression src (%p-strict? p))) (rest split)))))))
+          ; a substitution is parsed where the template stands: in a generator, yield is one
+          (List map (fn (_ src) (%p-parse-inner src (%p-strict? p) (%p-flags p))) (rest split)))))))
 
 ; A regular expression where an expression starts: the text from the / is
 ; read again by the literal's own rule, and the tokens after it lexed anew
@@ -316,7 +326,12 @@
 ; A method's parameters and body, after its name
 (def %p-method
   (fn (_ p name)
-    (list (lit function) (%p-function-rest p name #f))))
+    (list (lit function) (%p-function-rest p name #f #f))))
+
+; A generator method's, after its * and name
+(def %p-generator-method
+  (fn (_ p)
+    (list (lit function) (%p-function-rest p () #f #t))))
 
 (def %p-object
   (fn (_ p)
@@ -331,6 +346,10 @@
                     (do (%p-advance! p)
                         (let ((key (%p-property-name p)))
                           (list (if (%t-name? t "get") (lit get) (lit set)) key (%p-method p ())))))
+                  ((%t-punct? t "*")
+                    (do (%p-advance! p)
+                        (let ((key (%p-property-name p)))
+                          (list (lit init) key (%p-generator-method p)))))
                   (#t
                     (let ((key (%p-property-name p)))
                       (match
@@ -391,8 +410,11 @@
               ((str=? text "class") (do (%p-advance! p) (pair (lit class) (%p-class p))))
               ((str=? text "function")
                 (do (%p-advance! p)
-                    (let ((name (if (%p-identifier-next? p) (%p-identifier! p) ())))
-                      (list (lit function) (%p-function-rest p name #f)))))
+                    (let ((gen (%p-eat-punct! p "*")))
+                      ; a generator expression's own name is a binding of its body, yield reserved there
+                      (let ((name (if (if gen (%p-name? p "yield") #f) (%p-unexpected p)
+                                    (if (%p-identifier-next? p) (%p-identifier! p) ()))))
+                        (list (lit function) (%p-function-rest p name #f gen))))))
               (#t (list (lit id) (%p-identifier! p)))))
           ((%t-punct? t "(")
             (do (%p-advance! p)
@@ -546,14 +568,32 @@
   (fn (_ p params in)
     (%p-expect! p "=>")
     (if (%p-punct? p "{")
-      (list (lit function) (%p-function-body p () params #t))
+      (list (lit function) (%p-function-body p () params #t #f))
       (list (lit function)
-        (Vector of () params (list (list (lit return) (%p-with-flag p (lit function) (fn (_) (%p-assignment p in))))) #t (%p-strict? p))))))
+        (Vector of () params (list (list (lit return) (%p-with-flag p (lit function) (fn (_) (%p-assignment p in))))) #t (%p-strict? p) #f)))))
+
+; yield, yield EXPR or yield* EXPR (14.4): EXPR left out before a token
+; that cannot start one or after a line break
+(def %p-yield
+  (fn (_ p in)
+    (%p-advance! p)
+    (let ((t (%p-peek p)))
+      (match
+        ((if (%t-punct? t "*") (not (%t-nl? t)) #f)
+          (do (%p-advance! p) (list (lit yield) #t (%p-assignment p in))))
+        ((if (%t-nl? t) #t
+           (if (eq? (%t-tag t) (lit eof)) #t
+             (if (eq? (%t-tag t) (lit punct))
+               (List any? (fn (_ s) (str=? s (%t-text t))) (list ")" "]" "}" "," ";" ":" "?" "=>"))
+               (%t-name? t "in"))))
+          (list (lit yield) #f ()))
+        (#t (list (lit yield) #f (%p-assignment p in)))))))
 
 (set! %p-assignment
   (fn (_ p in)
     (let ((t (%p-peek p)) (t1 (%p-at p 1)))
       (match
+        ((if (%t-name? t "yield") (%p-in-generator? p) #f) (%p-yield p in))
         ; x => ...
         ((if (%p-identifier-next? p) (if (%t-punct? t1 "=>") (not (%t-nl? t1)) #f) #f)
           (let ((name (%p-identifier! p)))
@@ -651,20 +691,21 @@
 
 ; { body } of a function named NAME with PARAMS, as a function record
 (set! %p-function-body
-  (fn (_ p name params arrow)
+  (fn (_ p name params arrow gen)
     (%p-expect! p "{")
     (let ((saved (%p-strict? p)))
       (when (%p-use-strict? p) (Vector set! 3 #t p))
       (let ((strict (%p-strict? p)))
-        (let ((body (%p-with-flag p (lit function) (fn (_) (%p-block-body p)))))
+        (let ((body (%p-with-flag p (lit function)
+                      (fn (_) (if gen (%p-with-flag p (lit generator) (fn (_) (%p-block-body p))) (%p-block-body p))))))
           (Vector set! 3 saved p)
-          (Vector of name params body arrow strict))))))
+          (Vector of name params body arrow strict gen))))))
 
 (set! %p-function-rest
-  (fn (_ p name arrow)
+  (fn (_ p name arrow gen)
     (%p-expect! p "(")
     (let ((params (%p-params p)))
-      (%p-function-body p name params arrow))))
+      (%p-function-body p name params arrow gen))))
 
 ; A class after its keyword (14.5): (NAME HERITAGE MEMBERS), NAME and
 ; HERITAGE nil for none, each member (KIND STATIC? KEY FUNCTION), KIND
@@ -680,14 +721,20 @@
                   (fn (_)
                     (let ((static (if (%p-name? p "static") (if (%t-punct? (%p-at p 1) "(") #f (do (%p-advance! p) #t)) #f)))
                       (let ((t (%p-peek p)) (t1 (%p-at p 1)))
-                        (if (if (if (%t-name? t "get") #t (%t-name? t "set")) (not (%t-punct? t1 "(")) #f)
-                          (do (%p-advance! p)
-                              (let ((key (%p-property-name p)))
-                                (list (if (%t-name? t "get") (lit get) (lit set)) static key (first (rest (%p-method p ()))))))
-                          (let ((key (%p-property-name p)))
-                            (list (if (if static #f (if (eq? (first key) (lit key)) (if (str? (first (rest key))) (str=? (first (rest key)) "constructor") #f) #f))
-                                    (lit constructor) (lit method))
-                                  static key (first (rest (%p-method p ())))))))))))
+                        (match
+                          ((%t-punct? t "*")
+                            (do (%p-advance! p)
+                                (let ((key (%p-property-name p)))
+                                  (list (lit method) static key (first (rest (%p-generator-method p)))))))
+                          ((if (if (%t-name? t "get") #t (%t-name? t "set")) (not (%t-punct? t1 "(")) #f)
+                            (do (%p-advance! p)
+                                (let ((key (%p-property-name p)))
+                                  (list (if (%t-name? t "get") (lit get) (lit set)) static key (first (rest (%p-method p ())))))))
+                          (#t
+                            (let ((key (%p-property-name p)))
+                              (list (if (if static #f (if (eq? (first key) (lit key)) (if (str? (first (rest key))) (str=? (first (rest key)) "constructor") #f) #f))
+                                      (lit constructor) (lit method))
+                                    static key (first (rest (%p-method p ()))))))))))))
             (let ((go (fn (self acc)
                         (match
                           ((%p-eat-punct! p "}") (List reverse acc))
@@ -843,8 +890,9 @@
                   d)))
           ((str=? text "function")
             (do (%p-advance! p)
-                (let ((name (%p-identifier! p)))
-                  (list (lit fundecl) (%p-function-rest p name #f)))))
+                (let ((gen (%p-eat-punct! p "*")))
+                  (let ((name (%p-identifier! p)))
+                    (list (lit fundecl) (%p-function-rest p name #f gen))))))
           ((str=? text "if")
             (do (%p-advance! p)
                 (%p-expect! p "(")
@@ -920,11 +968,16 @@
           (pair (%p-strict? p) body))))))
 
 ; (javascript-parse-expression SRC STRICT?) -- one Expression, all of SRC
-(set! javascript-parse-expression
-  (fn (_ src strict)
+; SRC, an expression and nothing more, parsed with the context FLAGS
+(def %p-parse-inner
+  (fn (_ src strict flags)
     (let ((p (%p-make (javascript-lex src) src strict)))
+      (Vector set! 4 flags p)
       (let ((e (%p-expression p #t)))
         (unless (eq? (%t-tag (%p-peek p)) (lit eof)) (%p-unexpected p))
         e))))
+
+(set! javascript-parse-expression
+  (fn (_ src strict) (%p-parse-inner src strict ())))
 
 (provide javascript/parse javascript-parse javascript-parse-expression javascript-cook)

@@ -125,6 +125,30 @@ console.log({ [tag]: 1 }, typeof tag, [].values())
 { Symbol(tag): 1 } symbol Object [Array Iterator] {}
 ```
 
+## Generators
+
+```javascript
+function* fib(limit) {
+  let [a, b] = [0, 1];
+  while (a < limit) { yield a; [a, b] = [b, a + b]; }
+}
+function* take(n, it) { for (const x of it) { if (n-- <= 0) return; yield x; } }
+console.log([...fib(50)], [...take(3, fib(50))])
+function* talk() { const name = yield 'who?'; yield `hi ${name}`; }
+const t = talk();
+console.log(t.next().value, t.next('Ada').value, t.next().done)
+console.log(fib, fib(1))
+```
+
+```output
+[
+  0, 1,  1,  2,  3,
+  5, 8, 13, 21, 34
+] [ 0, 1, 1 ]
+who? hi Ada true
+[GeneratorFunction: fib] Object [Generator] {}
+```
+
 ## Statements
 
 ```javascript
@@ -187,5 +211,5 @@ x is 42 and [ 1 ]
 | an Error printed   | no stack: `[RangeError: bad]`, node's stackless form  |
 | an uncaught error  | `Uncaught RangeError: bad` on stderr, exit status 1   |
 | a Number printed   | 15 significant digits: `0.1 + 0.2` prints `0.3`       |
-| not yet            | generators, tagged templates, Symbol.hasInstance      |
+| not yet            | tagged templates, Symbol.hasInstance                  |
 | not yet            | Map, Set, Promise, RegExp, JSON, modules, `%j` `%o`   |

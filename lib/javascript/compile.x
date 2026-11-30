@@ -46,7 +46,7 @@
   javascript-bit-and javascript-bit-or javascript-bit-xor javascript-bit-not javascript-shl javascript-sar javascript-shr
   javascript-less? javascript-greater? javascript-less-equal? javascript-greater-equal?
   javascript-error-value)
-(import javascript/object javascript-call javascript-construct javascript-object? javascript-proto javascript-define! javascript-object-get)
+(import javascript/object javascript-call javascript-construct javascript-constructor? javascript-object? javascript-proto javascript-define! javascript-object-get)
 (import javascript/number javascript-add javascript-sub)
 (import javascript/realm
   javascript-global-object javascript-object-new javascript-make-function javascript-hole javascript-array-of
@@ -56,6 +56,9 @@
   javascript-make-class javascript-class-accessor! javascript-flags-method)
 (import javascript/iterate
   javascript-get-iterator javascript-iterator-step javascript-iterator-close javascript-iterable-list javascript-iterable-take)
+(import javascript/generator
+  javascript-make-generator-function javascript-gen-done javascript-gen-exit javascript-gen-yield javascript-gen-return?
+  javascript-gen-protect javascript-gen-delegate)
 
 ; --- the context -------------------------------------------------------------
 ;
@@ -135,6 +138,7 @@
 (def %c-fn-body (fn (_ f) (Vector ref 2 f)))
 (def %c-fn-arrow? (fn (_ f) (Vector ref 3 f)))
 (def %c-fn-strict? (fn (_ f) (Vector ref 4 f)))
+(def %c-fn-generator? (fn (_ f) (Vector ref 5 f)))
 
 ; Does tree X hold a node headed by one of HEADS, functions' bodies left out
 ; (an arrow's looked into when ARROWS?)?
@@ -512,16 +516,35 @@
         ((eq? kind (lit call)) (%c-call c (first (rest e)) (first (rest (rest e)))))
         ((eq? kind (lit new))
           (list (lit let) (list (list (lit %js-f) (self c (first (rest e)))))
-            (list javascript-construct (lit %js-f) (%c-args c (first (rest (rest e)))) (lit %js-f))))
+            (list js-construct (lit %js-f) (%c-args c (first (rest (rest e)))) (%c-callee-text (first (rest e))))))
         ((eq? kind (lit dot))
           (list javascript-get (self c (first (rest e))) (%c-lit (%c-key (first (rest (rest e)))))))
         ((eq? kind (lit index))
           (list (lit let) (list (list (lit %js-o) (self c (first (rest e)))))
             (list javascript-get (lit %js-o) (list javascript-to-property-key (self c (first (rest (rest e))))))))
+        ; a value a generator's body holds in a temporary across a yield
+        ((eq? kind (lit %tmp)) (first (rest e)))
+        ((eq? kind (lit yield)) (%c-fail "yield is not implemented here yet"))
         ((eq? kind (lit regex)) (%c-fail "regular expression literals are not implemented yet"))
         ((eq? kind (lit tagged)) (%c-fail "tagged templates are not implemented yet"))
         ((eq? kind (lit spread)) (%c-fail "spread is not implemented here yet"))
         (#t (%c-fail (Str8 append "cannot compile " (Str8 str kind))))))))
+
+; The source text V8 quotes for a callee in a TypeError: a name or a
+; property chain of names, (intermediate value) for anything else
+(def %c-callee-text
+  (fn (self e)
+    (match
+      ((eq? (first e) (lit id)) (first (rest e)))
+      ((eq? (first e) (lit this)) "this")
+      ((eq? (first e) (lit dot)) (Str8 append (self (first (rest e))) "." (first (rest (rest e)))))
+      (#t "(intermediate value)"))))
+
+; new F(ARGS) (12.3.3.1): F, quoted as TEXT, must be a constructor
+(def js-construct
+  (fn (_ f args text)
+    (if (javascript-constructor? f) (javascript-construct f args f)
+      (javascript-throw-type (Str8 append text " is not a constructor")))))
 
 ; --- functions -------------------------------------------------------------------
 
@@ -620,19 +643,30 @@
                                 (List append (List map (fn (_ n) (list (lit def) (%c-sym n) %c-undefined)) vars)
                                   (List append (List map (fn (_ l) (list (lit def) (%c-sym (first l)) (%c-lit javascript-tdz))) lexical)
                                     (List append (List map (fn (_ s) (list (lit def) (%c-sym (%c-fn-name (first (rest s)))) (%c-function inner (first (rest s)) #t))) fns)
-                                      (list (if (if (null? mode) #f (eq? (first mode) (lit derived)))
-                                              (list (lit let) (list (list (lit %js-c) (%c-stmts inner body ())))
-                                                (list js-derived-result (lit %js-c) (lit %js-this)))
-                                              (list js-return-value (%c-stmts inner body ()))))))))))))))
-                (let ((make (list javascript-make-function
+                                      (list (match
+                                              ; a generator's call answers its body's start
+                                              ((%c-fn-generator? f) (list (lit fn) (list (lit _)) (%g-stmts inner body () %g-done-k)))
+                                              ((if (null? mode) #f (eq? (first mode) (lit derived)))
+                                                (list (lit let) (list (list (lit %js-c) (%c-stmts inner body ())))
+                                                  (list js-derived-result (lit %js-c) (lit %js-this))))
+                                              (#t (list js-return-value (%c-stmts inner body ())))))))))))))))
+                (let ((make (%c-make-function f
                               (%c-lit (if (null? name) (if (null? given) "" given) (javascript-string-of-utf8 name)))
-                              (%c-expected-args params) (%c-lit (if arrow (lit arrow) (lit normal))) call)))
+                              (%c-lit (if arrow (lit arrow) (lit normal))) call)))
                   (match
                     ((not (null? mode)) call)
                     ((null? callee-frame) make)
                     (#t
                     (list (lit let) (list (list (%c-sym name) ()))
                       (list (lit do) (list (lit set!) (%c-sym name) make) (%c-sym name))))))))))))))
+
+; The form making F's function object of CALL, its form: a generator's has
+; no kind
+(def %c-make-function
+  (fn (_ f name kind call)
+    (if (%c-fn-generator? f)
+      (list javascript-make-generator-function name (%c-expected-args (%c-fn-params f)) call)
+      (list javascript-make-function name (%c-expected-args (%c-fn-params f)) kind call))))
 
 (def js-sloppy-this
   (fn (_ this)
@@ -717,8 +751,8 @@
     (if derived
       (Vector of () (list (list (lit rest) (list (lit id) "args")))
         (list (list (lit expr) (list (lit call) (list (lit super)) (list (list (lit spread) (list (lit id) "args"))))))
-        #f #t)
-      (Vector of () () () #f #t))))
+        #f #t #f)
+      (Vector of () () () #f #t #f))))
 
 ; The class's form: NAME nil for none, GIVEN then its name, a String or nil
 (def %c-class
@@ -734,9 +768,7 @@
                       (home (if (first (rest m)) (lit %js-class) (lit %js-proto)))
                       (key (lit %js-k))
                       (f (first (rest (rest (rest m))))))
-                  (let ((made (list javascript-make-function
-                                (list js-method-name (lit %js-k))
-                                (%c-expected-args (%c-fn-params f)) (%c-lit (lit method))
+                  (let ((made (%c-make-function f (list js-method-name (lit %js-k)) (%c-lit (lit method))
                                 (%c-function-form inner f #f () (list (lit method) home)))))
                     ; the key is read once, and names the function (14.3.9)
                     (list (lit let) (list (list (lit %js-k) (%c-property-key inner (first (rest (rest m))))))
@@ -1053,6 +1085,475 @@
                                 (list (lit if) (list js-plain-break? (lit %js-c)) () (lit %js-c))))))))))))))))
 
 (def js-plain-break? (fn (_ c) (if (pair? c) (if (eq? (first c) (lit break)) (null? (rest c)) #f) #f)))
+
+; --- generators (14.4) ---------------------------------------------------------------
+;
+; A generator's body compiles to continuation-passing forms.  A statement's
+; form is given K, the form of a function of its completion; an
+; expression's KV, of a function of its value.  A yield answers its value
+; with the function going on from it, so suspending is a return to the
+; driver (javascript/generator) and resuming a call.  A statement or
+; expression holding no yield compiles as it does anywhere else, its result
+; handed to its continuation.  A continuation is bound to a name before any
+; scope opens, so the code it holds sees the bindings of where it was made.
+
+(def %g-expr ())
+(def %g-stmt ())
+(def %g-stmts ())
+
+(def %g-count (Vector of 0))
+(def %g-sym
+  (fn (_ stem)
+    (let ((n (Vector ref 0 %g-count)))
+      (Vector set! 0 (int+ n 1) %g-count)
+      (str->sym (Str8 append "%js-" stem (Str8 str n))))))
+
+(def %g-has? (fn (_ x) (%c-holds? x (list (lit yield)) #f)))
+(def %g-ref (fn (_ e i) (List ref i e)))
+(def %g-tmp (fn (_ t) (list (lit %tmp) t)))
+(def %g-fn (fn (_ name body) (list (lit fn) (list (lit _) name) body)))
+(def %g-done-k (%g-fn (lit %js-c) (list javascript-gen-done (lit %js-c))))
+(def %g-exit-k (%g-fn (lit %js-c) (list javascript-gen-exit (lit %js-c))))
+
+; BUILD given K as a name, K bound to one first when it is a form
+(def %g-named
+  (fn (_ k build)
+    (if (pair? k)
+      (let ((name (%g-sym "k")))
+        (list (lit let) (list (list name k)) (build name)))
+      (build k))))
+
+; X's value held in a temporary for REST, a function of its name
+(def %g-bind-value
+  (fn (_ c x rest)
+    (let ((t (%g-sym "t")))
+      (if (%g-has? x)
+        (%g-expr c x (%g-fn t (rest t)))
+        (list (lit let) (list (list t (%c-expr c x))) (rest t))))))
+
+; Is node X's evaluation one no yield can see?
+(def %g-pure?
+  (fn (_ x)
+    (List includes? (first x) (list (lit num) (lit str) (lit true) (lit false) (lit null) (lit function) (lit hole) (lit this) (lit %tmp)))))
+
+; ITEMS evaluated in order, each held in a temporary, BUILD given the list
+; of their nodes.  Unless ALL?, an item after the last holding a yield
+; stays as it is, as a pure one does.  A spread's operand is the item.
+(def %g-values
+  (fn (_ c items all build)
+    (let ((last (if all (List length items)
+                  (List fold (fn (_ acc i) (if (%g-has? (List ref i items)) i acc)) -1 (List range 0 (List length items))))))
+      (let ((go (fn (self is i acc)
+                  (if (null? is) (build (List reverse acc))
+                    (let ((x (first is)))
+                      (match
+                        ((if (int< last i) #t (%g-pure? x)) (self (rest is) (int+ i 1) (pair x acc)))
+                        ((eq? (first x) (lit spread))
+                          (%g-bind-value c (first (rest x))
+                            (fn (_ t) (self (rest is) (int+ i 1) (pair (list (lit spread) (%g-tmp t)) acc)))))
+                        (#t (%g-bind-value c x (fn (_ t) (self (rest is) (int+ i 1) (pair (%g-tmp t) acc)))))))))))
+        (go items 0 ())))))
+
+; A member X (dot or index) with its object and key held, BUILD given it
+(def %g-member
+  (fn (_ c x build)
+    (if (eq? (first x) (lit dot))
+      (%g-values c (list (%g-ref x 1)) #t (fn (_ vs) (build (list (lit dot) (first vs) (%g-ref x 2)))))
+      (%g-values c (rest x) #t (fn (_ vs) (build (pair (lit index) vs)))))))
+
+; A call: a method's function read from its object before the arguments
+(def %g-call
+  (fn (_ c callee args kv)
+    (match
+      ((if (%c-super? callee) #t
+         (if (List includes? (first callee) (list (lit dot) (lit index))) (%c-super? (%g-ref callee 1)) #f))
+        (%c-fail "yield in a super call is not implemented yet"))
+      ((List includes? (first callee) (list (lit dot) (lit index)))
+        (%g-member c callee
+          (fn (_ m)
+            (let ((f (%g-sym "f")))
+              (list (lit let) (list (list f (%c-expr c m)))
+                (%g-values c args #f
+                  (fn (_ as) (list kv (list javascript-call f (%c-expr c (%g-ref m 1)) (%c-args c as))))))))))
+      (#t (%g-values c (pair callee args) #f
+            (fn (_ vs) (list kv (%c-expr c (list (lit call) (first vs) (rest vs))))))))))
+
+; An object literal: its computed keys and its values evaluated in order
+(def %g-object
+  (fn (_ c props kv)
+    (let ((computed? (fn (_ p) (eq? (first (%g-ref p 1)) (lit computed))))
+          (init? (fn (_ p) (eq? (first p) (lit init)))))
+      (let ((parts (List fold
+                     (fn (_ acc p)
+                       (List append acc
+                         (List append (if (computed? p) (list (%g-ref (%g-ref p 1) 1)) ())
+                           (if (init? p) (list (%g-ref p 2)) ()))))
+                     () props)))
+        (%g-values c parts #f
+          (fn (_ vs)
+            (let ((go (fn (self ps vs acc)
+                        (if (null? ps) (List reverse acc)
+                          (let ((p (first ps)))
+                            (let ((key (if (computed? p) (list (lit computed) (first vs)) (%g-ref p 1)))
+                                  (more (if (computed? p) (rest vs) vs)))
+                              (if (init? p)
+                                (self (rest ps) (rest more) (pair (list (first p) key (first more)) acc))
+                                (self (rest ps) more (pair (list (first p) key (%g-ref p 2)) acc)))))))))
+              (list kv (%c-expr c (list (lit object) (go props vs ())))))))))))
+
+(def %g-bop (fn (_ op) (Str8 sub 0 (int- (Str8 length op) 1) op)))
+
+; An assignment: a compound one reads its target before its value
+(def %g-assign
+  (fn (_ c op target value kv)
+    (let ((assign (fn (_ t v) (list kv (%c-expr c (list (lit assign) op t v)))))
+          (compound (fn (_ t vs) (list kv (%c-expr c (list (lit assign) "=" t (list (lit binary) (%g-bop op) (first vs) (first (rest vs)))))))))
+      (match
+        ((List includes? (first target) (list (lit dot) (lit index)))
+          (%g-member c target
+            (fn (_ m)
+              (if (str=? op "=")
+                (%g-values c (list value) #f (fn (_ vs) (assign m (first vs))))
+                (%g-values c (list m value) #t (fn (_ vs) (compound m vs)))))))
+        ((if (eq? (first target) (lit id)) (not (str=? op "=")) #f)
+          (%g-values c (list target value) #t (fn (_ vs) (compound target vs))))
+        (#t (%g-values c (list value) #f (fn (_ vs) (assign target (first vs)))))))))
+
+(set! %g-expr
+  (fn (self c e kv)
+    (if (not (%g-has? e)) (list kv (%c-expr c e))
+      (%g-named kv
+        (fn (_ kv)
+          (let ((kind (first e)))
+            (match
+              ((eq? kind (lit paren)) (self c (%g-ref e 1) kv))
+              ((eq? kind (lit yield))
+                (let ((arg (%g-ref e 2)))
+                  (match
+                    ((%g-ref e 1) (%g-bind-value c arg (fn (_ t) (list javascript-gen-delegate t kv))))
+                    ((null? arg) (list javascript-gen-yield %c-undefined kv))
+                    (#t (%g-bind-value c arg (fn (_ t) (list javascript-gen-yield t kv)))))))
+              ((eq? kind (lit binary))
+                (%g-values c (list (%g-ref e 2) (%g-ref e 3)) #f
+                  (fn (_ vs) (list kv (%c-expr c (list (lit binary) (%g-ref e 1) (first vs) (first (rest vs))))))))
+              ((eq? kind (lit logical))
+                (%g-bind-value c (%g-ref e 2)
+                  (fn (_ t)
+                    (let ((other (self c (%g-ref e 3) kv)) (keep (list kv t)))
+                      (if (str=? (%g-ref e 1) "&&")
+                        (list (lit if) (list javascript-truthy? t) other keep)
+                        (list (lit if) (list javascript-truthy? t) keep other))))))
+              ((eq? kind (lit cond))
+                (%g-bind-value c (%g-ref e 1)
+                  (fn (_ t) (list (lit if) (list javascript-truthy? t) (self c (%g-ref e 2) kv) (self c (%g-ref e 3) kv)))))
+              ((eq? kind (lit seq))
+                (self c (%g-ref e 1) (%g-fn (%g-sym "v") (self c (%g-ref e 2) kv))))
+              ((eq? kind (lit unary))
+                (let ((x (%g-ref e 2)))
+                  (if (if (str=? (%g-ref e 1) "delete") (List includes? (first x) (list (lit dot) (lit index))) #f)
+                    (%g-member c x (fn (_ m) (list kv (%c-expr c (list (lit unary) "delete" m)))))
+                    (%g-values c (list x) #f (fn (_ vs) (list kv (%c-expr c (list (lit unary) (%g-ref e 1) (first vs)))))))))
+              ((eq? kind (lit update))
+                (%g-member c (%g-ref e 3) (fn (_ m) (list kv (%c-expr c (list (lit update) (%g-ref e 1) (%g-ref e 2) m))))))
+              ((eq? kind (lit assign)) (%g-assign c (%g-ref e 1) (%g-ref e 2) (%g-ref e 3) kv))
+              ((eq? kind (lit call)) (%g-call c (%g-ref e 1) (%g-ref e 2) kv))
+              ((eq? kind (lit new))
+                (%g-values c (pair (%g-ref e 1) (%g-ref e 2)) #f
+                  (fn (_ vs) (list kv (%c-expr c (list (lit new) (first vs) (rest vs)))))))
+              ((List includes? kind (list (lit dot) (lit index)))
+                (%g-member c e (fn (_ m) (list kv (%c-expr c m)))))
+              ((eq? kind (lit array))
+                (%g-values c (%g-ref e 1) #f (fn (_ vs) (list kv (%c-expr c (list (lit array) vs))))))
+              ((eq? kind (lit template))
+                (%g-values c (%g-ref e 2) #f (fn (_ vs) (list kv (%c-expr c (list (lit template) (%g-ref e 1) vs))))))
+              ((eq? kind (lit object)) (%g-object c (%g-ref e 1) kv))
+              (#t (%c-fail "yield is not implemented here yet")))))))))
+
+; A loop body's continuation: NEXT, a form, for its end or a continue for
+; the loop; K's for a break for it or any other completion
+(def %g-body-k
+  (fn (_ labels next k)
+    (%g-fn (lit %js-c)
+      (list (lit match)
+        (list (list null? (lit %js-c)) next)
+        (list (list js-continue-for? (lit %js-c) (%c-lit labels)) next)
+        (list (list js-break-for? (lit %js-c) (%c-lit labels)) (list k ()))
+        (list #t (list k (lit %js-c)))))))
+
+; LOOP, a name, bound to the function BODY makes of it, then called with ARGS
+(def %g-loop
+  (fn (_ loop body args)
+    (list (lit let) (list (list loop ()))
+      (list (lit do) (list (lit set!) loop body) (pair loop args)))))
+
+(def %g-block
+  (fn (_ c stmts k)
+    (let ((lexical (%c-lexical-names stmts)) (fns (%c-function-decls stmts)))
+      (if (if (null? lexical) (null? fns) #f)
+        (%g-stmts c stmts () k)
+        (let ((inner (%c-with-frame c (List append lexical (List map (fn (_ s) (pair (%c-fn-name (first (rest s))) (lit let))) fns)))))
+          (list (lit let) ()
+            (pair (lit do)
+              (List append (List map (fn (_ l) (list (lit def) (%c-sym (first l)) (%c-lit javascript-tdz))) lexical)
+                (List append (List map (fn (_ s) (list (lit def) (%c-sym (%c-fn-name (first (rest s)))) (%c-function inner (first (rest s)) #t))) fns)
+                  (list (%g-stmts inner stmts () k)))))))))))
+
+(def %g-declarations
+  (fn (self c kind decls k)
+    (if (null? decls) (list k ())
+      (let ((d (first decls)))
+        (if (%g-has? d)
+          (%g-bind-value c (%g-ref d 1)
+            (fn (_ t) (list (lit do) (%c-declarations c kind (list (list (first d) (%g-tmp t)))) (self c kind (rest decls) k))))
+          (list (lit do) (%c-declarations c kind (list d)) (self c kind (rest decls) k)))))))
+
+(def %g-while
+  (fn (_ c test body labels k)
+    (let ((loop (%g-sym "loop")) (v (%g-sym "v")))
+      (%g-loop loop
+        (list (lit fn) (list (lit _))
+          (%g-expr c test
+            (%g-fn v (list (lit if) (list javascript-truthy? v) (%g-stmt c body () (%g-body-k labels (list loop) k)) (list k ())))))
+        ()))))
+
+(def %g-do
+  (fn (_ c body test labels k)
+    (let ((loop (%g-sym "loop")) (again (%g-sym "again")) (v (%g-sym "v")))
+      (%g-loop loop
+        (list (lit fn) (list (lit _))
+          (list (lit let)
+            (list (list again
+                    (list (lit fn) (list (lit _))
+                      (%g-expr c test (%g-fn v (list (lit if) (list javascript-truthy? v) (list loop) (list k ())))))))
+            (%g-stmt c body () (%g-body-k labels (list again) k))))
+        ()))))
+
+; for (INIT; TEST; STEP) BODY, a let loop's bindings each iteration's own
+; as in %c-for: an iteration is a call of the loop with them
+(def %g-for
+  (fn (_ c init test step body labels k)
+    (let ((lexical (if (if (pair? init) (eq? (first init) (lit var)) #f)
+                     (if (str=? (%g-ref init 1) "var") () (%c-lexical-names (list init)))
+                     ())))
+      (let ((inner (if (null? lexical) c (%c-with-frame c lexical)))
+            (names (List map (fn (_ l) (%c-sym (first l))) lexical))
+            (loop (%g-sym "loop")) (go (%g-sym "go")) (v (%g-sym "v")))
+        (let ((iteration
+                (list (lit fn) (pair (lit _) (pair (lit %js-first) names))
+                  (list (lit let)
+                    (list (list go
+                            (list (lit fn) (list (lit _))
+                              (%g-expr inner (if (null? test) (list (lit true)) test)
+                                (%g-fn v
+                                  (list (lit if) (list javascript-truthy? v)
+                                    (%g-stmt inner body () (%g-body-k labels (pair loop (pair #f names)) k))
+                                    (list k ())))))))
+                    (list (lit if) (lit %js-first) (list go)
+                      (if (null? step) (list go) (%g-expr inner step (%g-fn v (list go))))))))
+              (start (pair #t names)))
+          (list (lit let) ()
+            (pair (lit do)
+              (List append (List map (fn (_ n) (list (lit def) n (%c-lit javascript-tdz))) names)
+                (list
+                  (list (lit def) loop ())
+                  (list (lit set!) loop iteration)
+                  (match
+                    ((null? init) (pair loop start))
+                    ((eq? (first init) (lit var)) (%g-stmt inner init () (%g-fn (lit %js-c) (pair loop start))))
+                    (#t (%g-expr inner (%g-ref init 1) (%g-fn v (pair loop start))))))))))))))
+
+(def %g-for-in
+  (fn (_ c kind target obj body labels k)
+    (let ((lexical (if (if (str? kind) (not (str=? kind "var")) #f)
+                     (list (pair (%g-ref target 1) (if (str=? kind "const") (lit const) (lit let))))
+                     ())))
+      (let ((inner (if (null? lexical) c (%c-with-frame c lexical)))
+            (loop (%g-sym "loop")) (ks (%g-sym "ks")))
+        (let ((next (list loop (list rest ks))))
+          (let ((visit
+                  (if (null? lexical)
+                    (list (lit do) (%c-assign-form c target (list javascript-key->string (lit %js-key)))
+                      (%g-stmt c body () (%g-body-k labels next k)))
+                    (list (list (lit fn) (list (lit _) (%c-sym (first (first lexical))))
+                            (%g-stmt inner body () (%g-body-k labels next k)))
+                      (list javascript-key->string (lit %js-key))))))
+            (%g-bind-value c obj
+              (fn (_ o)
+                (%g-loop loop
+                  (list (lit fn) (list (lit _) ks)
+                    (list (lit if) (list null? ks) (list k ())
+                      (list (lit let) (list (list (lit %js-key) (list first ks)))
+                        (list (lit if) (list javascript-for-in-live? o (lit %js-key)) visit next))))
+                  (list (list javascript-for-in-keys o)))))))))))
+
+; for-of: the iterator closed for a break, a return or a throw out of the
+; body, a generator's return among them
+(def %g-for-of
+  (fn (_ c kind target iterable body labels k)
+    (let ((lexical (if (if (str? kind) (not (str=? kind "var")) #f)
+                     (List map (fn (_ n) (pair n (if (str=? kind "const") (lit const) (lit let)))) (%c-pattern-names target))
+                     ())))
+      (let ((inner (if (null? lexical) c (%c-with-frame c lexical)))
+            (loop (%g-sym "loop")) (it (%g-sym "it")))
+        (%g-bind-value c iterable
+          (fn (_ v)
+            (list (lit let) (list (list it (list javascript-get-iterator v)))
+              (%g-loop loop
+                (list (lit fn) (list (lit _))
+                  (list (lit let) (list (list (lit %js-next) (list javascript-iterator-step it)))
+                    (list (lit if) (list null? (lit %js-next)) (list k ())
+                      (list (list (lit fn) (list (lit _) (lit %js-item))
+                              (list javascript-gen-protect
+                                (list (lit fn) (list (lit _))
+                                  (pair (lit do)
+                                    (List append
+                                      (List map (fn (_ l) (list (lit def) (%c-sym (first l)) (%c-lit javascript-tdz))) lexical)
+                                      (list (%c-bind inner target (lit %js-item) (not (null? lexical)))
+                                            (%g-stmt inner body () %g-exit-k)))))
+                                (%g-fn (lit %js-e) (list js-close-and-raise it (lit %js-e)))
+                                (%g-fn (lit %js-c)
+                                  (list (lit match)
+                                    (list (list null? (lit %js-c)) (list loop))
+                                    (list (list js-continue-for? (lit %js-c) (%c-lit labels)) (list loop))
+                                    (list (list js-break-for? (lit %js-c) (%c-lit labels))
+                                      (list (lit do) (list javascript-iterator-close it) (list k ())))
+                                    (list #t (list (lit do) (list javascript-iterator-close it) (list k (lit %js-c))))))))
+                        (list first (lit %js-next))))))
+                ()))))))))
+
+(def %g-catch-function
+  (fn (_ c caught handler)
+    (let ((names (%c-pattern-names caught)))
+      (let ((inner (%c-with-frame c (List map (fn (_ n) (pair n (lit catch))) names))))
+        (if (eq? (first caught) (lit id))
+          (list (lit fn) (list (lit _) (%c-sym (%g-ref caught 1))) (%g-block inner handler %g-exit-k))
+          (list (lit fn) (list (lit _) (lit %js-caught))
+            (pair (lit do)
+              (List append (List map (fn (_ n) (list (lit def) (%c-sym n) %c-undefined)) names)
+                (list (%c-bind inner caught (lit %js-caught) #t) (%g-block inner handler %g-exit-k))))))))))
+
+; try: the block and the catch clause protected, what leaves them given to
+; the finally clause, a generator's return passing the catch clause by
+(def %g-try
+  (fn (_ c block caught handler finalizer k)
+    (let ((fin (%g-sym "fin")) (r (%g-sym "r")) (f (%g-sym "f")))
+      (let ((raised (fn (_ e) (if (null? finalizer) (list error e) (list fin (list pair (%c-lit (lit %js-raise)) e))))))
+        (list (lit let)
+          (list (list fin
+                  (if (null? finalizer) k
+                    (%g-fn r
+                      (%g-block c finalizer
+                        (%g-fn f
+                          (list (lit match)
+                            (list (list not (list null? f)) (list k f))
+                            (list (list js-raised? r) (list error (list rest r)))
+                            (list #t (list k r)))))))))
+          (list javascript-gen-protect
+            (list (lit fn) (list (lit _)) (%g-block c block %g-exit-k))
+            (%g-fn (lit %js-e)
+              (if (null? handler) (raised (lit %js-e))
+                (list (lit if) (list javascript-gen-return? (lit %js-e)) (raised (lit %js-e))
+                  (list javascript-gen-protect
+                    (list (lit fn) (list (lit _))
+                      (list (%g-catch-function c caught handler) (list javascript-error-value (lit %js-e))))
+                    (%g-fn (lit %js-e) (raised (lit %js-e)))
+                    fin))))
+            fin))))))
+
+; switch: the clause to start from as in %c-switch, then each clause's body
+; a function going on to the next's
+(def %g-switch
+  (fn (_ c d cases k)
+    (when (List any? (fn (_ cs) (if (eq? (first cs) (lit default)) #f (%g-has? (first cs)))) cases)
+      (%c-fail "yield in a case's test is not implemented yet"))
+    (let ((stmts (List fold (fn (_ acc cs) (List append acc (%g-ref cs 1))) () cases)))
+      (let ((lexical (%c-lexical-names stmts)))
+        (let ((inner (if (null? lexical) c (%c-with-frame c lexical)))
+              (n (List length cases))
+              (default-at (List index-of (lit default) (List map first cases)))
+              (out (%g-sym "out")))
+          (let ((names (List map (fn (_ i) (%g-sym "case")) (List range 0 (int+ n 1)))))
+            (let ((clause
+                    (fn (_ i)
+                      (if (int= i n) (list (lit fn) (list (lit _)) (list out ()))
+                        (list (lit fn) (list (lit _))
+                          (list (lit if) (list int< (lit %js-start) (int+ i 1))
+                            (%g-stmts inner (%g-ref (List ref i cases) 1) ()
+                              (%g-fn (lit %js-c)
+                                (list (lit if) (list null? (lit %js-c)) (list (List ref (int+ i 1) names)) (list out (lit %js-c)))))
+                            (list (List ref (int+ i 1) names))))))))
+              (%g-bind-value c d
+                (fn (_ dv)
+                  (let ((start
+                          (pair (lit match)
+                            (List append
+                              (List filter pair?
+                                (List map
+                                  (fn (_ i)
+                                    (let ((cs (List ref i cases)))
+                                      (if (eq? (first cs) (lit default)) ()
+                                        (list (list javascript-strict-equal? dv (%c-expr inner (first cs))) i))))
+                                  (List range 0 n)))
+                              (list (list #t (if (null? default-at) n default-at)))))))
+                    (list (lit let) ()
+                      (pair (lit do)
+                        (List append (List map (fn (_ l) (list (lit def) (%c-sym (first l)) (%c-lit javascript-tdz))) lexical)
+                          (list
+                            (list (lit let)
+                              (list (list (lit %js-start) start)
+                                    (list out (%g-fn (lit %js-c) (list (lit if) (list js-plain-break? (lit %js-c)) (list k ()) (list k (lit %js-c))))))
+                              (List fold
+                                (fn (_ body i) (list (lit let) (list (list (List ref i names) (clause i))) body))
+                                (list (first names))
+                                (List range 0 (int+ n 1))))))))))))))))))
+
+(set! %g-stmt
+  (fn (self c s labels k)
+    (if (not (%g-has? s)) (list k (%c-stmt c s labels))
+      (%g-named k
+        (fn (_ k)
+          (let ((kind (first s)) (v (%g-sym "v")))
+            (match
+              ((eq? kind (lit expr)) (%g-expr c (%g-ref s 1) (%g-fn v (list k ()))))
+              ((eq? kind (lit var)) (%g-declarations c (%g-ref s 1) (%g-ref s 2) k))
+              ((eq? kind (lit return))
+                (%g-expr c (%g-ref s 1) (%g-fn v (list k (list pair (%c-lit (lit return)) v)))))
+              ((eq? kind (lit throw)) (%g-expr c (%g-ref s 1) (%g-fn v (list javascript-throw v))))
+              ((eq? kind (lit block)) (%g-block c (%g-ref s 1) k))
+              ((eq? kind (lit if))
+                (%g-expr c (%g-ref s 1)
+                  (%g-fn v
+                    (list (lit if) (list javascript-truthy? v)
+                      (self c (%g-ref s 2) () k)
+                      (if (null? (%g-ref s 3)) (list k ()) (self c (%g-ref s 3) () k))))))
+              ((eq? kind (lit while)) (%g-while c (%g-ref s 1) (%g-ref s 2) labels k))
+              ((eq? kind (lit do)) (%g-do c (%g-ref s 1) (%g-ref s 2) labels k))
+              ((eq? kind (lit for)) (%g-for c (%g-ref s 1) (%g-ref s 2) (%g-ref s 3) (%g-ref s 4) labels k))
+              ((eq? kind (lit for-in)) (%g-for-in c (%g-ref s 1) (%g-ref s 2) (%g-ref s 3) (%g-ref s 4) labels k))
+              ((eq? kind (lit for-of)) (%g-for-of c (%g-ref s 1) (%g-ref s 2) (%g-ref s 3) (%g-ref s 4) labels k))
+              ((eq? kind (lit try)) (%g-try c (%g-ref s 1) (%g-ref s 2) (%g-ref s 3) (%g-ref s 4) k))
+              ((eq? kind (lit switch)) (%g-switch c (%g-ref s 1) (%g-ref s 2) k))
+              ((eq? kind (lit labeled))
+                (let ((label (%g-ref s 1)))
+                  (self c (%g-ref s 2) (pair label labels)
+                    (%g-fn (lit %js-c)
+                      (list (lit if) (list js-break-label? (lit %js-c) label) (list k ()) (list k (lit %js-c)))))))
+              (#t (%c-fail "yield is not implemented here yet")))))))))
+
+; A list of statements, each going on to the rest unless it jumps
+(set! %g-stmts
+  (fn (self c stmts labels k)
+    (%g-named k
+      (fn (_ k)
+        (if (null? stmts) (list k ())
+          (let ((s (first stmts)) (more (rest stmts)))
+            (let ((then (fn (_ cv) (list (lit if) (list null? cv) (self c more labels k) (list k cv)))))
+              (match
+                ((null? more) (%g-stmt c s labels k))
+                ((%g-has? s) (%g-stmt c s labels (%g-fn (lit %js-c) (then (lit %js-c)))))
+                ((%c-may-jump? s)
+                  (list (lit let) (list (list (lit %js-c) (%c-stmt c s labels))) (then (lit %js-c))))
+                (#t (list (lit do) (%c-stmt c s labels) (self c more labels k)))))))))))
 
 ; --- scripts -----------------------------------------------------------------
 

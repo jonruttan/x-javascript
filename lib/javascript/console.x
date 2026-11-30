@@ -433,13 +433,15 @@
 ; getFunctionBase
 (def %i-function-base
   (fn (_ f constructor)
-    (let ((name (javascript-get f %i-key-name)))
-      (Str8 append "[Function"
+    (let ((name (javascript-get f %i-key-name))
+          ; a generator function's internal slot says so (javascript/generator)
+          (type (if (eq? (javascript-internal f) (lit generator)) "GeneratorFunction" "Function")))
+      (Str8 append "[" type
         (if (null? constructor) " (null prototype)" "")
         (if (if (javascript-string? name) (null? (javascript-string-units name)) #f) " (anonymous)"
           (Str8 append ": " (javascript-string->utf8 (javascript-to-string name))))
         "]"
-        (if (if (null? constructor) #t (Str8 =? constructor "Function")) "" (Str8 append " " constructor))))))
+        (if (if (null? constructor) #t (Str8 =? constructor type)) "" (Str8 append " " constructor))))))
 
 ; removeDuplicateErrorKeys: name, message and stack left out when the
 ; text shown holds them
