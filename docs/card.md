@@ -149,6 +149,23 @@ who? hi Ada true
 [GeneratorFunction: fib] Object [Generator] {}
 ```
 
+## Map and Set
+
+```javascript
+const ages = new Map([['Ada', 36], ['Alan', 41]]);
+ages.set('Grace', 85).delete('Alan');
+console.log(ages, ages.get('Ada'), ages.size, [...ages.keys()])
+const letters = new Set('mississippi');
+console.log(letters, letters.has('s'), [...letters].join(''))
+console.log(new Map([[NaN, 'nan']]).get(NaN), ages.entries())
+```
+
+```output
+Map(2) { 'Ada' => 36, 'Grace' => 85 } 36 2 [ 'Ada', 'Grace' ]
+Set(4) { 'm', 'i', 's', 'p' } true misp
+nan [Map Entries] { [ 'Ada', 36 ], [ 'Grace', 85 ] }
+```
+
 ## Statements
 
 ```javascript
@@ -212,4 +229,4 @@ x is 42 and [ 1 ]
 | an uncaught error  | `Uncaught RangeError: bad` on stderr, exit status 1   |
 | a Number printed   | 15 significant digits: `0.1 + 0.2` prints `0.3`       |
 | not yet            | tagged templates, Symbol.hasInstance                  |
-| not yet            | Map, Set, Promise, RegExp, JSON, modules, `%j` `%o`   |
+| not yet            | WeakMap, Promise, RegExp, JSON, modules, `%j` `%o`    |

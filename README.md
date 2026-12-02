@@ -49,6 +49,10 @@ Of ES2015 so far:
   generator's body compiles to continuation-passing forms, so a
   suspended generator holds closures, not a copy of the stack; each step
   the driver takes collects the heap.
+- **Map and Set.** Keys compared as SameValueZero, entries in the order
+  they were added, and iterators and `forEach` that see entries deleted
+  or added while they run.  A key is found through a `Dict`, by its
+  contents or, for an object or a Symbol, by its address.
 - **Built-ins.** `Object` (`keys`, `create`, `defineProperty`,
   `getOwnPropertyDescriptor`, `getOwnPropertyNames`, `getPrototypeOf`,
   `setPrototypeOf`, `preventExtensions`), `Function.prototype` (`call`,
@@ -60,7 +64,7 @@ Of ES2015 so far:
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
 Not yet: the other well-known symbols,
-`Map`, `Set`, `WeakMap`, `Promise`,
+`WeakMap`, `WeakSet`, `Promise`,
 `Proxy`, `Reflect`, typed arrays, `RegExp`, `JSON`, modules, tagged
 templates.
 
@@ -92,6 +96,7 @@ Where it differs from node:
       builtins.x   the standard built-in objects
       iterators.x  Symbol and the built-in iterators
       generator.x  generator functions, objects and their driver
+      collections.x  Map and Set and their iterators
       console.x    console, util.format and util.inspect
       script.x     a Script parsed, compiled and run
       repl.x       the prompt and the batch run

@@ -33,6 +33,7 @@
   javascript-throw-type)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-number javascript-to-integer javascript-instanceof)
 (import javascript/realm javascript-global-object javascript-object-new javascript-method! javascript-flags-method javascript-class-constructor?)
+(import javascript/collections javascript-collection javascript-collection-entries javascript-collection-iterator)
 
 (def %i-key (fn (_ s) (str->sym s)))
 (def %i-key-constructor (str->sym "constructor"))
@@ -211,11 +212,25 @@
     (let ((c (javascript-class o)))
       (match ((eq? c (lit Array)) "Array") ((javascript-callable? o) "Function") ((eq? c (lit Error)) "Error") (#t "Object")))))
 
-; getPrefix
+; getPrefix: TAG, when it is not the name already shown, after it
 (def %i-prefix
-  (fn (_ constructor fallback size)
-    (if (null? constructor) (Str8 append "[" fallback size ": null prototype] ")
-      (Str8 append constructor size " "))))
+  (fn (_ constructor tag fallback size)
+    (if (null? constructor)
+      (Str8 append "[" fallback size ": null prototype] "
+        (if (if (Str8 =? tag "") #f (not (Str8 =? tag fallback))) (Str8 append "[" tag "] ") ""))
+      (Str8 append constructor size
+        (if (if (Str8 =? tag "") #f (not (Str8 =? tag constructor))) (Str8 append " [" tag "]") "")
+        " "))))
+
+; O's Symbol.toStringTag when it is a String, unless it is an own
+; enumerable property, which is shown with the others
+(def %i-tag
+  (fn (_ o)
+    (let ((t (javascript-get o javascript-symbol-to-string-tag)))
+      (if (javascript-string? t)
+        (let ((own (javascript-own o javascript-symbol-to-string-tag)))
+          (if (if (null? own) #f (javascript-prop-enumerable? own)) "" (javascript-string->utf8 t)))
+        ""))))
 
 ; The keys shown: O's own enumerable keys, the indices of an array left out
 (def %i-keys
@@ -244,61 +259,103 @@
                (let ((len (%i-length o))
                      (open (if (eq? class (lit Arguments)) "[Arguments] ["
                              (Str8 append (if (if (not (null? constructor)) (Str8 =? constructor "Array") #f) ""
-                                            (%i-prefix constructor "Array" (Str8 append "(" (Str8 str len) ")")))
+                                            (%i-prefix constructor "" "Array" (Str8 append "(" (Str8 str len) ")")))
                                           "["))))
                  (if (if (int= len 0) (null? keys) #f) (Str8 append open "]")
-                   (%i-raw ctx o level "" open "]" keys #t constructor))))
+                   (%i-raw ctx o level "" open "]" keys (lit array) constructor ""))))
               ((javascript-callable? o)
                (let ((base (if (javascript-class-constructor? o) (%i-class-base o constructor) (%i-function-base o constructor))))
-                 (if (null? keys) base (%i-raw ctx o level base "{" "}" keys #f constructor))))
+                 (if (null? keys) base (%i-raw ctx o level base "{" "}" keys (lit object) constructor ""))))
               ((eq? class (lit Error))
                (let ((keys (%i-error-keys o keys)))
                  (let ((base (%i-error ctx o constructor)))
-                   (if (null? keys) base (%i-raw ctx o level base "{" "}" keys #f constructor)))))
+                   (if (null? keys) base (%i-raw ctx o level base "{" "}" keys (lit object) constructor "")))))
               ((List any? (fn (_ c) (eq? c class)) (list (lit Number) (lit String) (lit Boolean)))
                (let ((type (symbol->str class)))
                  (let ((base (Str8 append "[" type
                                (if (if (not (null? constructor)) (Str8 =? constructor type) #f) ""
                                  (if (null? constructor) " (null prototype)" (Str8 append " (" constructor ")")))
                                ": " (%i-primitive (%i-context 0) (javascript-internal o)) "]")))
-                   (if (null? keys) base (%i-raw ctx o level base "{" "}" keys #f constructor)))))
+                   (if (null? keys) base (%i-raw ctx o level base "{" "}" keys (lit object) constructor "")))))
+              ; formatMap and formatSet
+              ((not (null? (javascript-collection o)))
+               (let ((c (javascript-collection o)) (tag (%i-tag o)))
+                 (let ((kind (first c)) (size (first (rest c))))
+                   (let ((open (Str8 append (%i-prefix constructor tag (if (eq? kind (lit map)) "Map" "Set")
+                                              (Str8 append "(" (Str8 str size) ")"))
+                                 "{")))
+                     (if (if (int= size 0) (null? keys) #f) (Str8 append open "}")
+                       (%i-raw ctx o level "" open "}" keys kind constructor tag))))))
+              ; formatIterator, under getIteratorBraces
+              ((not (null? (javascript-collection-iterator o)))
+               (let ((view (javascript-collection-iterator o)) (tag (%i-tag o)))
+                 (let ((type (Str8 append (first view) " Iterator")))
+                   (let ((name (if (Str8 =? tag type) tag (Str8 append (if (Str8 =? tag "") "" (Str8 append tag "] [")) type))))
+                     (let ((name (if (first (rest view)) (Str8 append (Str8 sub 0 (int- (str-byte-len name) 9) name) " Entries") name)))
+                       (%i-raw ctx o level "" (Str8 append "[" name "] {") "}" keys (lit iterator) constructor tag))))))
               (#t
-               ; a String under Symbol.toStringTag follows the constructor's name, unless it is the name
-               (let ((tag (let ((t (javascript-get o javascript-symbol-to-string-tag)))
-                            (if (javascript-string? t)
-                              (let ((text (javascript-string->utf8 t)))
-                                (if (if (Str8 =? text "") #t (if (null? constructor) #f (Str8 =? constructor text))) ""
-                                  (Str8 append "[" text "] ")))
-                              ""))))
-               (let ((open (if (if (if (not (null? constructor)) (Str8 =? constructor "Object") #f) (Str8 =? tag "") #f) "{"
-                             (Str8 append (%i-prefix constructor "Object" "") tag "{"))))
-                 (if (null? keys) (Str8 append open "}")
-                   (%i-raw ctx o level "" open "}" keys #f constructor))))))))))))
+               (let ((tag (%i-tag o)))
+                 (let ((open (if (if (if (not (null? constructor)) (Str8 =? constructor "Object") #f) (Str8 =? tag "") #f) "{"
+                               (Str8 append (%i-prefix constructor tag "Object" "") "{"))))
+                   (if (null? keys) (Str8 append open "}")
+                     (%i-raw ctx o level "" open "}" keys (lit object) constructor tag)))))))))))))
 
 (def %i-length
   (fn (_ o)
     (let ((n (javascript-to-integer (javascript-get o %i-key-length))))
       (if (javascript-number? n) (if (int< n 0) 0 n) 0))))
 
-; The entries inside the braces, then the braces about them
+; The entries inside the braces, then the braces about them.  KIND says
+; which come before O's properties: array, map, set, iterator or object.
 (def %i-raw
-  (fn (_ ctx o level base open close keys array? constructor)
+  (fn (_ ctx o level base open close keys kind constructor tag)
     (if (int< (%i-depth ctx) level)
-      (Str8 append "["
-        (let ((p (%i-prefix constructor (if array? "Array" "Object") "")))
-          (Str8 sub 0 (int- (str-byte-len p) 1) p))
-        "]")
+      (let ((p (%i-prefix constructor tag
+                 (match ((eq? kind (lit array)) "Array") ((eq? kind (lit map)) "Map") ((eq? kind (lit set)) "Set") (#t "Object"))
+                 "")))
+        (let ((name (Str8 sub 0 (int- (str-byte-len p) 1) p)))
+          (if (null? constructor) name (Str8 append "[" name "]"))))
       (let ((level (int+ level 1)))
         (Vector set! 0 (pair o (%i-seen ctx)) ctx)
         (Vector set! 4 level ctx)
-        (let ((entries (List append (if array? (%i-array-entries ctx o level) ())
+        (let ((entries (List append (%i-extras ctx o level kind)
                          (List map (fn (_ k) (%i-property ctx o level k #f)) keys))))
           (Vector set! 0 (rest (%i-seen ctx)) ctx)
           (let ((ref (%i-assq o (%i-circular ctx))))
             (let ((base (if (null? ref) base
                           (let ((r (Str8 append "<ref *" (Str8 str (rest ref)) ">")))
                             (if (Str8 =? base "") r (Str8 append r " " base))))))
-              (%i-reduce ctx entries base open close array? level o))))))))
+              (%i-reduce ctx entries base open close (eq? kind (lit array)) level o))))))))
+
+; What a KIND of object shows before its properties
+(def %i-extras
+  (fn (_ ctx o level kind)
+    (match
+      ((eq? kind (lit array)) (%i-array-entries ctx o level))
+      ((eq? kind (lit map))
+        (%i-indented ctx (javascript-collection-entries o)
+          (fn (_ e) (Str8 append (%i-value ctx (first e) level) " => " (%i-value ctx (rest e) level)))))
+      ((eq? kind (lit set))
+        (%i-indented ctx (javascript-collection-entries o) (fn (_ e) (%i-value ctx (first e) level))))
+      ((eq? kind (lit iterator))
+        (let ((view (javascript-collection-iterator o)))
+          (%i-indented ctx (List ref 2 view)
+            (if (first (rest view))
+              ; formatMapIterInner: each entry an array of two
+              (fn (_ e) (%i-reduce ctx (list (%i-value ctx (first e) level) (%i-value ctx (rest e) level)) "" "[" "]" #t level ()))
+              (fn (_ v) (%i-value ctx v level))))))
+      (#t ()))))
+
+; F of each of the first 100 of XS, two deeper in, then how many more
+(def %i-indented
+  (fn (_ ctx xs f)
+    (%i-indent-by! ctx 2)
+    (let ((shown (List map f (List take (if (int< (List length xs) %i-max-array-length) (List length xs) %i-max-array-length) xs))))
+      (%i-indent-by! ctx -2)
+      (let ((remaining (int- (List length xs) %i-max-array-length)))
+        (if (int< 0 remaining)
+          (List append shown (list (Str8 append "... " (Str8 str remaining) " more item" (%i-plural remaining))))
+          shown)))))
 
 ; formatProperty
 (def %i-property
