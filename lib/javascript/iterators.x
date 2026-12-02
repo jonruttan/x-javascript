@@ -24,7 +24,9 @@
   javascript-internal javascript-internal-set! javascript-callable? javascript-call
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-define!
   javascript-symbol? javascript-symbol-make javascript-symbol-description
-  javascript-symbol-iterator javascript-symbol-to-string-tag)
+  javascript-symbol-has-instance javascript-symbol-is-concat-spreadable javascript-symbol-iterator javascript-symbol-match
+  javascript-symbol-replace javascript-symbol-search javascript-symbol-species javascript-symbol-split
+  javascript-symbol-to-primitive javascript-symbol-to-string-tag javascript-symbol-unscopables)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-object javascript-to-integer)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-native javascript-method!
@@ -56,8 +58,15 @@
 (javascript-define! %t-symbol-proto (%t-key "constructor") %t-symbol javascript-flags-method)
 (javascript-define! javascript-global-object (%t-key "Symbol") %t-symbol javascript-flags-method)
 (javascript-intrinsic-set! (lit Symbol) %t-symbol)
-(javascript-define! %t-symbol (%t-key "iterator") javascript-symbol-iterator %t-fixed)
-(javascript-define! %t-symbol (%t-key "toStringTag") javascript-symbol-to-string-tag %t-fixed)
+; The well-known symbols (19.4.2)
+(List for-each
+  (fn (_ e) (javascript-define! %t-symbol (%t-key (first e)) (rest e) %t-fixed))
+  (list (pair "hasInstance" javascript-symbol-has-instance) (pair "isConcatSpreadable" javascript-symbol-is-concat-spreadable)
+        (pair "iterator" javascript-symbol-iterator) (pair "match" javascript-symbol-match)
+        (pair "replace" javascript-symbol-replace) (pair "search" javascript-symbol-search)
+        (pair "species" javascript-symbol-species) (pair "split" javascript-symbol-split)
+        (pair "toPrimitive" javascript-symbol-to-primitive) (pair "toStringTag" javascript-symbol-to-string-tag)
+        (pair "unscopables" javascript-symbol-unscopables)))
 (javascript-define! %t-symbol-proto javascript-symbol-to-string-tag "Symbol" %t-configurable)
 
 ; The global registry (19.4.2.1): (KEY-TEXT . SYMBOL), newest first
@@ -96,6 +105,11 @@
       (javascript-string-concat "Symbol(" (javascript-string-concat (if (javascript-undefined? d) "" d) ")")))))
 
 (javascript-method! %t-symbol-proto "valueOf" 0 (fn (_ this args) (%t-this-symbol this)))
+
+; Symbol.prototype[Symbol.toPrimitive] (19.4.3.4), whatever the hint
+(javascript-define! %t-symbol-proto javascript-symbol-to-primitive
+  (javascript-native "[Symbol.toPrimitive]" 1 (fn (_ this args) (%t-this-symbol this)))
+  %t-configurable)
 
 ; --- %IteratorPrototype% (25.1.2) ------------------------------------------------------
 

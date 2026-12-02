@@ -59,9 +59,18 @@
 (def javascript-symbol-make (fn (_ description) (type-make-instance %js-symbol-t (Vector of description))))
 (def javascript-symbol-description (fn (_ s) (Vector ref 0 (first s))))
 
-; The well-known symbols in use (6.1.5.1)
+; The well-known symbols (6.1.5.1)
+(def javascript-symbol-has-instance (javascript-symbol-make "Symbol.hasInstance"))
+(def javascript-symbol-is-concat-spreadable (javascript-symbol-make "Symbol.isConcatSpreadable"))
 (def javascript-symbol-iterator (javascript-symbol-make "Symbol.iterator"))
+(def javascript-symbol-match (javascript-symbol-make "Symbol.match"))
+(def javascript-symbol-replace (javascript-symbol-make "Symbol.replace"))
+(def javascript-symbol-search (javascript-symbol-make "Symbol.search"))
+(def javascript-symbol-species (javascript-symbol-make "Symbol.species"))
+(def javascript-symbol-split (javascript-symbol-make "Symbol.split"))
+(def javascript-symbol-to-primitive (javascript-symbol-make "Symbol.toPrimitive"))
 (def javascript-symbol-to-string-tag (javascript-symbol-make "Symbol.toStringTag"))
+(def javascript-symbol-unscopables (javascript-symbol-make "Symbol.unscopables"))
 
 ; --- objects -----------------------------------------------------------------
 
@@ -325,7 +334,9 @@
 (provide javascript/object
   javascript-undefined javascript-null javascript-undefined? javascript-null? javascript-nullish?
   javascript-symbol? javascript-symbol-make javascript-symbol-description
-  javascript-symbol-iterator javascript-symbol-to-string-tag
+  javascript-symbol-has-instance javascript-symbol-is-concat-spreadable javascript-symbol-iterator javascript-symbol-match
+  javascript-symbol-replace javascript-symbol-search javascript-symbol-species javascript-symbol-split
+  javascript-symbol-to-primitive javascript-symbol-to-string-tag javascript-symbol-unscopables
   javascript-object? javascript-object-make javascript-class javascript-proto javascript-proto-set!
   javascript-extensible? javascript-prevent-extensions!
   javascript-call-slot javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set!

@@ -42,6 +42,7 @@
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-native javascript-method!
   javascript-array-of)
+(import javascript/builtins javascript-species-getter!)
 (import javascript/iterate javascript-get-iterator javascript-iterator-step javascript-iterator-close javascript-iterator-result)
 ; after %IteratorPrototype%
 (import javascript/iterators)
@@ -299,7 +300,7 @@
 
 (def %k-map-proto (javascript-object-make (lit Object) javascript-object-prototype))
 (javascript-intrinsic-set! (lit MapPrototype) %k-map-proto)
-(%k-constructor "Map" (lit Map) %k-map-proto "set" #t)
+(javascript-species-getter! (%k-constructor "Map" (lit Map) %k-map-proto "set" #t))
 
 (def %k-map (fn (_ this method) (%k-state-of this (lit map) (Str8 append "Map.prototype." method))))
 
@@ -337,7 +338,7 @@
 
 (def %k-set-proto (javascript-object-make (lit Object) javascript-object-prototype))
 (javascript-intrinsic-set! (lit SetPrototype) %k-set-proto)
-(%k-constructor "Set" (lit Set) %k-set-proto "add" #f)
+(javascript-species-getter! (%k-constructor "Set" (lit Set) %k-set-proto "add" #f))
 
 (def %k-set (fn (_ this method) (%k-state-of this (lit set) (Str8 append "Set.prototype." method))))
 

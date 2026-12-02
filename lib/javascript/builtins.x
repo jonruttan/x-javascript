@@ -26,7 +26,9 @@
   javascript-negate javascript-number->string javascript-num<)
 (import javascript/object
   javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object? javascript-symbol-to-string-tag
-  javascript-symbol?
+  javascript-symbol? javascript-symbol-has-instance javascript-symbol-is-concat-spreadable javascript-symbol-match
+  javascript-symbol-replace javascript-symbol-search javascript-symbol-species javascript-symbol-split
+  javascript-symbol-unscopables
   javascript-object-make javascript-class javascript-proto javascript-proto-set! javascript-internal javascript-internal-set!
   javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set! javascript-callable? javascript-constructor?
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-throw-range javascript-key->string
@@ -37,7 +39,7 @@
 (import javascript/runtime
   javascript-boolean? javascript-truthy? javascript-to-number javascript-to-string javascript-to-object javascript-to-key
   javascript-to-integer javascript-to-int32 javascript-to-uint32 javascript-string->number javascript-get javascript-put! javascript-strict-equal?
-  javascript-key->text)
+  javascript-key->text javascript-get-method javascript-ordinary-has-instance)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-function-prototype javascript-global-object
   javascript-object-new javascript-native javascript-method! javascript-array-prototype javascript-array-of javascript-array-list)
@@ -308,6 +310,21 @@
       (javascript-string-concat "function "
         (javascript-string-concat (if (javascript-string? name) name "") "() { [native code] }")))))
 
+; Function.prototype[Symbol.hasInstance] (19.2.3.6): what instanceof asks
+; of a function, fixed
+(javascript-define! %b-function-proto javascript-symbol-has-instance
+  (javascript-native "[Symbol.hasInstance]" 1
+    (fn (_ this args) (javascript-ordinary-has-instance this (%b-arg args 0))))
+  0)
+
+; A constructor's get [Symbol.species] (21.2.4.2, 22.1.2.5, 23.1.2.2,
+; 23.2.2.2): the constructor it is read from
+(def javascript-species-getter!
+  (fn (_ c)
+    (javascript-define-accessor! c javascript-symbol-species
+      (javascript-native "get [Symbol.species]" 0 (fn (_ this args) this))
+      javascript-undefined 4)))
+
 ; --- Boolean (19.3) ----------------------------------------------------------------
 
 (def %b-boolean-proto (javascript-object-make (lit Boolean) %b-object-proto))
@@ -416,6 +433,7 @@
 
 (def %b-math (javascript-object-make (lit Math) %b-object-proto))
 (javascript-define! javascript-global-object (%b-key "Math") %b-math javascript-flags-method)
+(javascript-define! %b-math javascript-symbol-to-string-tag "Math" 4)
 (javascript-define! %b-math (%b-key "PI") (Float pi) 0)
 (javascript-define! %b-math (%b-key "E") (Float e) 0)
 
@@ -569,19 +587,93 @@
     (let ((us (javascript-string-units (%b-this-string this))))
       (javascript-string-of-units (List reverse (List drop-while %b-blank? (List reverse (List drop-while %b-blank? us))))))))
 
+; The method under the well-known symbol KEY of a pattern argument that is
+; neither undefined nor null, nil when it has none (21.1.3.11, .14, .15, .17)
+(def %b-pattern-method
+  (fn (_ pattern key) (if (javascript-nullish? pattern) () (javascript-get-method pattern key))))
+
+; RequireObjectCoercible on a String method's receiver
+(def %b-coercible
+  (fn (_ this) (when (javascript-nullish? this) (javascript-throw-type "String.prototype method called on null or undefined"))))
+
+; String.prototype.split (21.1.3.17): a separator with Symbol.split splits;
+; else the pieces between the separator's occurrences, at most LIMIT of them
 (javascript-method! %b-string-proto "split" 2
   (fn (_ this args)
-    (let ((s (%b-this-string this)) (sep (%b-arg args 0)))
-      (if (javascript-undefined? sep) (javascript-array-of (list s))
-        (let ((sep (javascript-to-string sep)))
-          (let ((n (javascript-string-length s)) (m (javascript-string-length sep)))
-            (if (int= m 0)
-              (javascript-array-of (List map (fn (_ i) (javascript-string-slice s i (int+ i 1))) (List range 0 n)))
-              (let ((go (fn (self from acc)
-                          (let ((at (%b-index-of s sep from)))
-                            (if (null? at) (List reverse (pair (javascript-string-slice s from n) acc))
-                              (self (int+ at m) (pair (javascript-string-slice s from at) acc)))))))
-                (javascript-array-of (go 0 ()))))))))))
+    (%b-coercible this)
+    (let ((sep (%b-arg args 0)) (limit (%b-arg args 1)))
+      (let ((splitter (%b-pattern-method sep javascript-symbol-split)))
+        (if (not (null? splitter)) (javascript-call splitter sep (list this limit))
+          (let ((s (javascript-to-string this))
+                (lim (if (javascript-undefined? limit) () (javascript-to-uint32 limit))))
+            (let ((pieces
+                    (if (javascript-undefined? sep) (list s)
+                      (let ((sep (javascript-to-string sep)))
+                        (let ((n (javascript-string-length s)) (m (javascript-string-length sep)))
+                          (if (int= m 0)
+                            (List map (fn (_ i) (javascript-string-slice s i (int+ i 1))) (List range 0 n))
+                            (let ((go (fn (self from acc)
+                                        (let ((at (%b-index-of s sep from)))
+                                          (if (null? at) (List reverse (pair (javascript-string-slice s from n) acc))
+                                            (self (int+ at m) (pair (javascript-string-slice s from at) acc)))))))
+                              (go 0 ()))))))))
+              (javascript-array-of
+                (if (if (null? lim) #f (int< lim (List length pieces))) (List take lim pieces) pieces)))))))))
+
+; GetSubstitution (21.1.3.14.1) for a match with no captures: $$, $&, $`
+; and $' are replaced, anything else after $ is kept
+(def %b-substitution
+  (fn (_ matched s position replacement)
+    (let ((us (javascript-string-units replacement))
+          (tail (int+ position (javascript-string-length matched))))
+      (let ((go (fn (self xs acc)
+                  (match
+                    ((null? xs) (List reverse acc))
+                    ((if (int= (first xs) 36) (pair? (rest xs)) #f)
+                      (let ((c (first (rest xs))))
+                        (let ((piece (match
+                                       ((int= c 36) (list 36))
+                                       ((int= c 38) (javascript-string-units matched))
+                                       ((int= c 96) (javascript-string-units (javascript-string-slice s 0 position)))
+                                       ((int= c 39) (javascript-string-units (javascript-string-slice s tail (javascript-string-length s))))
+                                       (#t ()))))
+                          (if (null? piece) (self (rest xs) (pair 36 acc))
+                            (self (rest (rest xs)) (List append (List reverse piece) acc))))))
+                    (#t (self (rest xs) (pair (first xs) acc)))))))
+        (javascript-string-of-units (go us ()))))))
+
+; String.prototype.replace (21.1.3.14): a pattern with Symbol.replace
+; replaces; else the first occurrence of the pattern's text, by a function's
+; answer or a replacement text
+(javascript-method! %b-string-proto "replace" 2
+  (fn (_ this args)
+    (%b-coercible this)
+    (let ((pattern (%b-arg args 0)) (replace-value (%b-arg args 1)))
+      (let ((replacer (%b-pattern-method pattern javascript-symbol-replace)))
+        (if (not (null? replacer)) (javascript-call replacer pattern (list this replace-value))
+          (let ((s (javascript-to-string this)) (search (javascript-to-string pattern)))
+            (let ((callable (javascript-callable? replace-value)))
+              (let ((replace-value (if callable replace-value (javascript-to-string replace-value))))
+                (let ((at (%b-index-of s search 0)))
+                  (if (null? at) s
+                    (let ((text (if callable (javascript-to-string (javascript-call replace-value javascript-undefined (list search at s)))
+                                  (%b-substitution search s at replace-value))))
+                      (javascript-string-concat (javascript-string-slice s 0 at)
+                        (javascript-string-concat text
+                          (javascript-string-slice s (int+ at (javascript-string-length search)) (javascript-string-length s)))))))))))))))
+
+; String.prototype.match and search (21.1.3.11, 21.1.3.15): a pattern with
+; the method asks it; anything else would be made a RegExp
+(List for-each
+  (fn (_ e)
+    (javascript-method! %b-string-proto (first e) 1
+      (fn (_ this args)
+        (%b-coercible this)
+        (let ((pattern (%b-arg args 0)))
+          (let ((m (%b-pattern-method pattern (rest e))))
+            (if (null? m) (javascript-throw-type (Str8 append "String.prototype." (first e) ": RegExp is not implemented yet"))
+              (javascript-call m pattern (list this))))))))
+  (list (pair "match" javascript-symbol-match) (pair "search" javascript-symbol-search)))
 
 (javascript-method! %b-string-proto "concat" 1
   (fn (_ this args)
@@ -604,8 +696,29 @@
     (fn (_ this args) (%b-array-make args))
     (fn (_ args nt) (let ((a (%b-array-make args))) (javascript-proto-set! a (%b-proto-from nt %b-array-proto)) a))))
 
+(def %b-is-array? (fn (_ v) (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f)))
+
 (javascript-method! %b-array "isArray" 1
-  (fn (_ this args) (let ((v (%b-arg args 0))) (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f))))
+  (fn (_ this args) (%b-is-array? (%b-arg args 0))))
+
+(javascript-species-getter! %b-array)
+
+; ArraySpeciesCreate (9.4.2.3): what an array method that makes an array
+; makes, of length N: an Array, unless O is an array whose constructor's
+; Symbol.species names another constructor
+(def %b-species-create
+  (fn (_ o n)
+    (let ((c (if (%b-is-array? o) (javascript-get o (%b-key "constructor")) javascript-undefined)))
+      (let ((c (if (javascript-object? c)
+                 (let ((s (javascript-get c javascript-symbol-species))) (if (eq? s javascript-null) javascript-undefined s))
+                 c)))
+        (match
+          ((if (javascript-undefined? c) #t (eq? c %b-array)) (%b-array-make (list n)))
+          ((not (javascript-constructor? c)) (javascript-throw-type "object.constructor[Symbol.species] is not a constructor"))
+          (#t (javascript-construct c (list n) c)))))))
+
+; CreateDataPropertyOrThrow of an array method's result
+(def %b-create! (fn (_ a i v) (javascript-define! a (%b-index-key i) v javascript-flags-all)))
 
 (def %b-length (fn (_ o) (let ((n (javascript-to-integer (javascript-get o (%b-key "length"))))) (if (javascript-int? n) (if (int< n 0) 0 n) 0))))
 (def %b-index-key (fn (_ i) (str->sym (Str8 str i))))
@@ -679,16 +792,16 @@
 
 (javascript-method! %b-array-proto "map" 1
   (fn (_ this args)
-    (let ((out (javascript-array-of ())))
-      (javascript-array-set-length! out (%b-length (javascript-to-object this)))
-      (%b-each this args (fn (_ i v r) (javascript-define! out (%b-index-key i) r javascript-flags-all)))
-      out)))
+    (let ((o (javascript-to-object this)))
+      (let ((out (%b-species-create o (%b-length o))))
+        (%b-each this args (fn (_ i v r) (%b-create! out i r)))
+        out))))
 
 (javascript-method! %b-array-proto "filter" 1
   (fn (_ this args)
-    (let ((kept ()))
-      (%b-each this args (fn (_ i v r) (when (javascript-truthy? r) (set! kept (pair v kept)))))
-      (javascript-array-of (List reverse kept)))))
+    (let ((out (%b-species-create (javascript-to-object this) 0)) (to 0))
+      (%b-each this args (fn (_ i v r) (when (javascript-truthy? r) (%b-create! out to v) (set! to (int+ to 1)))))
+      out)))
 
 (javascript-method! %b-array-proto "some" 1
   (fn (_ this args)
@@ -722,16 +835,51 @@
                                    (if (javascript-int? i) (if (int< i 0) (%b-max 0 (int+ len i)) (%b-min i len))
                                      (if (javascript-num< i 0) 0 len)))))))
           (let ((from (rel (%b-arg args 0) 0)) (to (rel (%b-arg args 1) len)))
-            (javascript-array-of (List map (fn (_ i) (javascript-get o (%b-index-key i))) (if (int< from to) (List range from to) ())))))))))
+            (let ((count (if (int< from to) (int- to from) 0)))
+              (let ((out (%b-species-create o count)))
+                ; the elements that are there, holes left holes
+                (List for-each
+                  (fn (_ i)
+                    (let ((k (%b-index-key i)))
+                      (when (javascript-object-has? o k) (%b-create! out (int- i from) (javascript-get o k)))))
+                  (if (int< from to) (List range from to) ()))
+                (javascript-put! out (%b-key "length") count #t)
+                out))))))))
+
+; IsConcatSpreadable (22.1.3.1.1): Symbol.isConcatSpreadable when it says,
+; else whether V is an array
+(def %b-spreadable?
+  (fn (_ v)
+    (if (not (javascript-object? v)) #f
+      (let ((s (javascript-get v javascript-symbol-is-concat-spreadable)))
+        (if (javascript-undefined? s) (%b-is-array? v) (javascript-truthy? s))))))
 
 (javascript-method! %b-array-proto "concat" 1
   (fn (_ this args)
-    (javascript-array-of
-      (List fold
-        (fn (_ acc v)
-          (List append acc
-            (if (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f) (%b-elements v) (list v))))
-        () (pair (javascript-to-object this) args)))))
+    (let ((o (javascript-to-object this)))
+      (let ((out (%b-species-create o 0)))
+        (let ((n (List fold
+                   (fn (_ n e)
+                     (if (%b-spreadable? e)
+                       (List fold
+                         (fn (_ n i)
+                           (let ((k (%b-index-key i)))
+                             (when (javascript-object-has? e k) (%b-create! out n (javascript-get e k)))
+                             (int+ n 1)))
+                         n (List range 0 (%b-length e)))
+                       (do (%b-create! out n e) (int+ n 1))))
+                   0 (pair o args))))
+          (javascript-put! out (%b-key "length") n #t)
+          out)))))
+
+; Array.prototype[Symbol.unscopables] (22.1.3.31): the names a with
+; statement leaves out
+(javascript-define! %b-array-proto javascript-symbol-unscopables
+  (let ((u (javascript-object-make (lit Object) javascript-null)))
+    (List for-each (fn (_ name) (javascript-define! u (%b-key name) #t javascript-flags-all))
+      (list "copyWithin" "entries" "fill" "find" "findIndex" "keys" "values"))
+    u)
+  4)
 
 (javascript-method! %b-array-proto "reverse" 0
   (fn (_ this args)
@@ -772,4 +920,4 @@
               (List append (List sort less defined) undefs))
             o))))))
 
-(provide javascript/builtins)
+(provide javascript/builtins javascript-species-getter!)
