@@ -35,7 +35,7 @@
   javascript-throw-type javascript-throw-reference javascript-throw
   javascript-key-of-string javascript-key->string javascript-array-index
   javascript-object-get javascript-object-set! javascript-object-has? javascript-object-delete!
-  javascript-define! javascript-flags-all)
+  javascript-define! javascript-flags-all javascript-symbol-has-instance javascript-symbol-to-primitive)
 
 ; --- type tests and typeof ---------------------------------------------------
 
@@ -107,10 +107,33 @@
                        (self (rest names))))))))
       (try (if (eq? hint (lit string)) (list %js-key-toString %js-key-valueOf) (list %js-key-valueOf %js-key-toString))))))
 
-; ToPrimitive (7.1.1), HINT 'string, 'number or 'default
+; GetMethod (7.3.9): V's property KEY, nil when it is undefined or null, a
+; TypeError when it is something that cannot be called, named as V8 names it
+(def javascript-get-method
+  (fn (_ v k)
+    (let ((m (javascript-get v k)))
+      (match
+        ((javascript-nullish? m) ())
+        ((javascript-callable? m) m)
+        (#t (javascript-throw-type
+              (Str8 append (javascript-typeof m)
+                (match
+                  ((javascript-string? m) (Str8 append " \"" (javascript-string->utf8 m) "\""))
+                  ((if (javascript-number? m) #t (javascript-boolean? m)) (Str8 append " " (javascript-string->utf8 (javascript-to-string m))))
+                  (#t ""))
+                " is not a function")))))))
+
+; ToPrimitive (7.1.1), HINT 'string, 'number or 'default: an object's
+; Symbol.toPrimitive method, given the hint's name, before its valueOf and
+; toString
 (def javascript-to-primitive
   (fn (_ v hint)
-    (if (javascript-object? v) (%js-ordinary-to-primitive v hint) v)))
+    (if (javascript-object? v)
+      (let ((exotic (javascript-get-method v javascript-symbol-to-primitive)))
+        (if (null? exotic) (%js-ordinary-to-primitive v hint)
+          (let ((r (javascript-call exotic v (list (symbol->str hint)))))
+            (if (javascript-object? r) (javascript-throw-type "Cannot convert object to primitive value") r))))
+      v)))
 
 ; The Number a String's text spells (7.1.3.1): blanks around it ignored,
 ; NaN where it is no StringNumericLiteral
@@ -327,11 +350,22 @@
     (if (javascript-object? o) (javascript-object-has? o (javascript-to-key k))
       (javascript-throw-type "Cannot use 'in' operator to search for a key in a primitive"))))
 
-; V instanceof F (12.9.4), by OrdinaryHasInstance (7.3.19)
+; V instanceof F (12.9.4): F's Symbol.hasInstance method, when it has one,
+; decides; else F must be callable
 (def javascript-instanceof
   (fn (_ v f)
-    (if (not (javascript-callable? f))
-      (javascript-throw-type "Right-hand side of 'instanceof' is not callable")
+    (if (not (javascript-object? f))
+      (javascript-throw-type "Right-hand side of 'instanceof' is not an object")
+      (let ((handler (javascript-get-method f javascript-symbol-has-instance)))
+        (match
+          ((not (null? handler)) (javascript-truthy? (javascript-call handler f (list v))))
+          ((javascript-callable? f) (javascript-ordinary-has-instance f v))
+          (#t (javascript-throw-type "Right-hand side of 'instanceof' is not callable")))))))
+
+; OrdinaryHasInstance (7.3.19): is F's prototype property up V's chain?
+(def javascript-ordinary-has-instance
+  (fn (_ f v)
+    (if (not (javascript-callable? f)) #f
       (let ((target (javascript-internal f)))
         (if (if (pair? target) (eq? (first target) (lit bound)) #f)
           (javascript-instanceof v (rest target))
@@ -469,7 +503,8 @@
   javascript-boolean? javascript-typeof javascript-truthy?
   javascript-to-primitive javascript-to-number javascript-to-string javascript-to-object javascript-to-key
   javascript-to-property-key javascript-to-integer javascript-to-uint32 javascript-to-int32 javascript-string->number
-  javascript-get javascript-put! javascript-delete! javascript-in javascript-instanceof javascript-key->text
+  javascript-get javascript-get-method javascript-put! javascript-delete! javascript-in
+  javascript-instanceof javascript-ordinary-has-instance javascript-key->text
   javascript-strict-equal? javascript-loose-equal? javascript-same-value?
   javascript-plus javascript-minus javascript-times javascript-divide javascript-remainder
   javascript-unary-minus javascript-unary-plus
