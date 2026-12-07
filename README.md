@@ -53,6 +53,12 @@ Of ES2015 so far:
   they were added, and iterators and `forEach` that see entries deleted
   or added while they run.  A key is found through a `Dict`, by its
   contents or, for an object or a Symbol, by its address.
+- **Well-known symbols.** All eleven, and what asks for them:
+  `Symbol.hasInstance` under `instanceof`, `Symbol.toPrimitive` in every
+  conversion, `Symbol.species` where `map`, `filter`, `slice` and
+  `concat` make an array, `Symbol.isConcatSpreadable` in `concat`, and
+  `Symbol.split`, `replace`, `match` and `search` in String's methods of
+  those names; `Array.prototype[Symbol.unscopables]`.
 - **Built-ins.** `Object` (`keys`, `create`, `defineProperty`,
   `getOwnPropertyDescriptor`, `getOwnPropertyNames`, `getPrototypeOf`,
   `setPrototypeOf`, `preventExtensions`), `Function.prototype` (`call`,
@@ -63,10 +69,9 @@ Of ES2015 so far:
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
-Not yet: the other well-known symbols,
-`WeakMap`, `WeakSet`, `Promise`,
-`Proxy`, `Reflect`, typed arrays, `RegExp`, `JSON`, modules, tagged
-templates.
+Not yet: `WeakMap`, `WeakSet`, `Promise`,
+`Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
+pattern without the symbol), `JSON`, modules, tagged templates, `with`.
 
 Where it differs from node:
 

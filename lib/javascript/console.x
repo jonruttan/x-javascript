@@ -256,13 +256,13 @@
           (let ((keys (%i-keys o array?)))
             (match
               (array?
-               (let ((len (%i-length o))
-                     (open (if (eq? class (lit Arguments)) "[Arguments] ["
-                             (Str8 append (if (if (not (null? constructor)) (Str8 =? constructor "Array") #f) ""
-                                            (%i-prefix constructor "" "Array" (Str8 append "(" (Str8 str len) ")")))
-                                          "["))))
-                 (if (if (int= len 0) (null? keys) #f) (Str8 append open "]")
-                   (%i-raw ctx o level "" open "]" keys (lit array) constructor ""))))
+               (let ((len (%i-length o)))
+                 (let ((open (if (eq? class (lit Arguments)) "[Arguments] ["
+                               (Str8 append (if (if (not (null? constructor)) (Str8 =? constructor "Array") #f) ""
+                                              (%i-prefix constructor "" "Array" (Str8 append "(" (Str8 str len) ")")))
+                                            "["))))
+                   (if (if (int= len 0) (null? keys) #f) (Str8 append open "]")
+                     (%i-raw ctx o level "" open "]" keys (lit array) constructor "")))))
               ((javascript-callable? o)
                (let ((base (if (javascript-class-constructor? o) (%i-class-base o constructor) (%i-function-base o constructor))))
                  (if (null? keys) base (%i-raw ctx o level base "{" "}" keys (lit object) constructor ""))))

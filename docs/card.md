@@ -166,6 +166,23 @@ Set(4) { 'm', 'i', 's', 'p' } true misp
 nan [Map Entries] { [ 'Ada', 36 ], [ 'Grace', 85 ] }
 ```
 
+## Well-known symbols
+
+```javascript
+class Even { static [Symbol.hasInstance](n) { return n % 2 === 0; } }
+const price = { [Symbol.toPrimitive]: h => h === 'number' ? 42 : '$42' };
+console.log(4 instanceof Even, 3 instanceof Even, +price, `${price}`)
+class Stack extends Array {}
+const st = new Stack();
+st.push(1, 2, 3);
+console.log(st.map(x => x * 2), 'a-b'.replace('-', '+'))
+```
+
+```output
+true false 42 $42
+Stack(3) [ 2, 4, 6 ] a+b
+```
+
 ## Statements
 
 ```javascript
@@ -228,5 +245,5 @@ x is 42 and [ 1 ]
 | an Error printed   | no stack: `[RangeError: bad]`, node's stackless form  |
 | an uncaught error  | `Uncaught RangeError: bad` on stderr, exit status 1   |
 | a Number printed   | 15 significant digits: `0.1 + 0.2` prints `0.3`       |
-| not yet            | tagged templates, Symbol.hasInstance                  |
+| not yet            | tagged templates, `with`, a String pattern as RegExp  |
 | not yet            | WeakMap, Promise, RegExp, JSON, modules, `%j` `%o`    |
