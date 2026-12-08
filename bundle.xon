@@ -6,7 +6,7 @@
 ; double, x/num/float's; nothing here needs a socket or a process.
 (dialect he)
 
-(requires-release "v0.65.0")
+(requires-release "v0.68.0")
 
 ; `x -l javascript` boots the module javascript/run.
 (entry run)
