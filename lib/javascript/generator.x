@@ -25,8 +25,8 @@
 (import x/type/list)
 (import x/type/str)
 (import x/type/vector)
+(import x/sys/collect collect-tick!)
 (import x/type/err)
-(import x/sys/gc)
 (import x/core/doors str->sym)
 (import javascript/string javascript-string->utf8)
 (import javascript/object
@@ -174,11 +174,11 @@
   (fn (_ s) (Vector set! 1 (lit done) s) (Vector set! 2 () s)))
 
 ; STEP, a function of no arguments, run to the body's next yield or its end.
-; x collects only where code asks: each step a collect, so what the steps
-; before it left is freed and the heap's object ceiling is checked.
+; x collects only where code asks: each step ticks x/sys/collect, which
+; collects once the heap has doubled since its last collect.
 (def %gen-run
   (fn (_ s step)
-    (Heap collect)
+    (collect-tick!)
     (Vector set! 1 (lit running) s)
     (let ((r (guard (e (do (%gen-finish! s)
                            (if (javascript-gen-return? e) (Vector of (lit %done) (pair (lit return) (e data))) (error e))))

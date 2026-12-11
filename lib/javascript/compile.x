@@ -32,6 +32,7 @@
 (import x/type/vector)
 (import x/type/err)
 (import x/core/doors int+ int- int< int= str->sym)
+(import x/sys/collect collect-tick!)
 (import javascript/string javascript-string-of-utf8 javascript-string-concat)
 (import javascript/number javascript-int?)
 (import javascript/object
@@ -812,14 +813,21 @@
   (fn (_ c labels)
     (if (eq? (first c) (lit continue)) (if (null? (rest c)) #t (js-label-in? (rest c) labels)) #f)))
 
+; x collects only where code asks: each pass of a loop ticks x/sys/collect,
+; which collects once the heap has doubled since its last collect
 (def %c-loop-step
   (fn (_ body labels next)
-    (list (lit let) (list (list (lit %js-c) body))
-      (list (lit match)
-        (list (list null? (lit %js-c)) next)
-        (list (list js-continue-for? (lit %js-c) (%c-lit labels)) next)
-        (list (list js-break-for? (lit %js-c) (%c-lit labels)) ())
-        (list #t (lit %js-c))))))
+    (list (lit do) (list collect-tick!)
+      (list (lit let) (list (list (lit %js-c) body))
+        (list (lit match)
+          (list (list null? (lit %js-c)) next)
+          (list (list js-continue-for? (lit %js-c) (%c-lit labels)) next)
+          (list (list js-break-for? (lit %js-c) (%c-lit labels)) ())
+          (list #t (lit %js-c)))))))
+
+; A form (fn PARAMS BODY...) that ticks x/sys/collect each time it is called
+(def %c-ticking
+  (fn (_ f) (pair (first f) (pair (first (rest f)) (pair (list collect-tick!) (rest (rest f)))))))
 
 ; A list of statements: a statement that may jump stops the rest when it does
 (set! %c-stmts
@@ -950,12 +958,13 @@
                       (list (lit do) (list javascript-iterator-close (lit %js-it)) ()))
                     (list #t (list (lit do) (list javascript-iterator-close (lit %js-it)) (lit %js-c)))))))
           (list (lit let) (list (list (lit %js-it) (list javascript-get-iterator (%c-expr c iterable))))
-            (list (list (lit fn) (list (lit %js-loop))
-                    (list (lit let) (list (list (lit %js-next) (list javascript-iterator-step (lit %js-it))))
-                      (list (lit if) (list null? (lit %js-next)) ()
-                        ; a call an iteration, so a let target's binding is its own
-                        (list (list (lit fn) (list (lit _) (lit %js-item)) step)
-                          (list first (lit %js-next)))))))))))))
+            (list (%c-ticking
+                    (list (lit fn) (list (lit %js-loop))
+                      (list (lit let) (list (list (lit %js-next) (list javascript-iterator-step (lit %js-it))))
+                        (list (lit if) (list null? (lit %js-next)) ()
+                          ; a call an iteration, so a let target's binding is its own
+                          (list (list (lit fn) (list (lit _) (lit %js-item)) step)
+                            (list first (lit %js-next))))))))))))))
 
 ; The iterator closed for an error leaving a for-of body, the error then
 ; raised again; what closing raises is dropped for it (7.4.6)
@@ -1284,7 +1293,7 @@
 (def %g-loop
   (fn (_ loop body args)
     (list (lit let) (list (list loop ()))
-      (list (lit do) (list (lit set!) loop body) (pair loop args)))))
+      (list (lit do) (list (lit set!) loop (%c-ticking body)) (pair loop args)))))
 
 (def %g-block
   (fn (_ c stmts k)
@@ -1339,7 +1348,7 @@
             (names (List map (fn (_ l) (%c-sym (first l))) lexical))
             (loop (%g-sym "loop")) (go (%g-sym "go")) (v (%g-sym "v")))
         (let ((iteration
-                (list (lit fn) (pair (lit _) (pair (lit %js-first) names))
+                (%c-ticking (list (lit fn) (pair (lit _) (pair (lit %js-first) names))
                   (list (lit let)
                     (list (list go
                             (list (lit fn) (list (lit _))
@@ -1349,7 +1358,7 @@
                                     (%g-stmt inner body () (%g-body-k labels (pair loop (pair #f names)) k))
                                     (list k ())))))))
                     (list (lit if) (lit %js-first) (list go)
-                      (if (null? step) (list go) (%g-expr inner step (%g-fn v (list go))))))))
+                      (if (null? step) (list go) (%g-expr inner step (%g-fn v (list go)))))))))
               (start (pair #t names)))
           (list (lit let) ()
             (pair (lit do)

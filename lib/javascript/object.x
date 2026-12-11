@@ -39,6 +39,7 @@
 (import x/type/dict)
 (import x/type/err)
 (import x/core/doors int+ int- int* int< int= int& int| int>> int<< str-byte-len str-byte-sub str->sym type-make type-make-instance type?)
+(import x/sys/collect collect-tick!)
 (import javascript/bytes javascript-byte-at)
 (import javascript/string javascript-string? javascript-string-units javascript-string-of-units)
 
@@ -256,9 +257,11 @@
 
 ; --- calls -------------------------------------------------------------------
 
-; (javascript-call F THIS ARGS) -- [[Call]] (7.3.12), ARGS a list
+; (javascript-call F THIS ARGS) -- [[Call]] (7.3.12), ARGS a list.  Each
+; call ticks x/sys/collect, so a program's recursion collects as its loops do.
 (def javascript-call
   (fn (_ f this args)
+    (collect-tick!)
     (if (javascript-callable? f)
       ((javascript-call-slot f) this args)
       (javascript-throw-type "is not a function"))))
@@ -266,6 +269,7 @@
 ; (javascript-construct F ARGS NEW-TARGET) -- [[Construct]] (7.3.13)
 (def javascript-construct
   (fn (_ f args nt)
+    (collect-tick!)
     (if (javascript-constructor? f)
       ((javascript-construct-slot f) args nt)
       (javascript-throw-type "is not a constructor"))))
