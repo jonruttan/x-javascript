@@ -34,6 +34,7 @@
 (import javascript/runtime javascript-get javascript-to-string javascript-to-number javascript-to-integer javascript-instanceof)
 (import javascript/realm javascript-global-object javascript-object-new javascript-method! javascript-flags-method javascript-class-constructor?)
 (import javascript/collections javascript-collection javascript-collection-entries javascript-collection-iterator)
+(import javascript/promise javascript-promise)
 
 (def %i-key (fn (_ s) (str->sym s)))
 (def %i-key-constructor (str->sym "constructor"))
@@ -293,6 +294,10 @@
                    (let ((name (if (Str8 =? tag type) tag (Str8 append (if (Str8 =? tag "") "" (Str8 append tag "] [")) type))))
                      (let ((name (if (first (rest view)) (Str8 append (Str8 sub 0 (int- (str-byte-len name) 9) name) " Entries") name)))
                        (%i-raw ctx o level "" (Str8 append "[" name "] {") "}" keys (lit iterator) constructor tag))))))
+              ; formatPromise
+              ((not (null? (javascript-promise o)))
+               (let ((tag (%i-tag o)))
+                 (%i-raw ctx o level "" (Str8 append (%i-prefix constructor tag "Promise" "") "{") "}" keys (lit promise) constructor tag)))
               (#t
                (let ((tag (%i-tag o)))
                  (let ((open (if (if (if (not (null? constructor)) (Str8 =? constructor "Object") #f) (Str8 =? tag "") #f) "{"
@@ -311,7 +316,8 @@
   (fn (_ ctx o level base open close keys kind constructor tag)
     (if (int< (%i-depth ctx) level)
       (let ((p (%i-prefix constructor tag
-                 (match ((eq? kind (lit array)) "Array") ((eq? kind (lit map)) "Map") ((eq? kind (lit set)) "Set") (#t "Object"))
+                 (match ((eq? kind (lit array)) "Array") ((eq? kind (lit map)) "Map") ((eq? kind (lit set)) "Set")
+                        ((eq? kind (lit promise)) "Promise") (#t "Object"))
                  "")))
         (let ((name (Str8 sub 0 (int- (str-byte-len p) 1) p)))
           (if (null? constructor) name (Str8 append "[" name "]"))))
@@ -344,6 +350,12 @@
               ; formatMapIterInner: each entry an array of two
               (fn (_ e) (%i-reduce ctx (list (%i-value ctx (first e) level) (%i-value ctx (rest e) level)) "" "[" "]" #t level ()))
               (fn (_ v) (%i-value ctx v level))))))
+      ((eq? kind (lit promise))
+        (let ((p (javascript-promise o)))
+          (match
+            ((eq? (first p) (lit pending)) (list "<pending>"))
+            ((eq? (first p) (lit rejected)) (list (Str8 append "<rejected> " (%i-value ctx (first (rest p)) level))))
+            (#t (list (%i-value ctx (first (rest p)) level))))))
       (#t ()))))
 
 ; F of each of the first 100 of XS, two deeper in, then how many more

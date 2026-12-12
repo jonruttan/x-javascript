@@ -186,8 +186,8 @@
 
 ; --- receivers ------------------------------------------------------------------------------
 
-; What V is called in a TypeError about it
-(def %k-show
+; (javascript-show V) -- what V is called in a TypeError about it
+(def javascript-show
   (fn (_ v)
     (match
       ((javascript-symbol? v)
@@ -206,7 +206,7 @@
   (fn (_ this kind method)
     (let ((s (if (javascript-object? this) (javascript-internal this) ())))
       (if (if (Vector vector? s) (eq? (Vector ref 0 s) kind) #f) s
-        (javascript-throw-type (Str8 append "Method " method " called on incompatible receiver " (%k-show this)))))))
+        (javascript-throw-type (Str8 append "Method " method " called on incompatible receiver " (javascript-show this)))))))
 
 ; --- the iterators (23.1.5, 23.2.5) ---------------------------------------------------------
 
@@ -275,7 +275,7 @@
     (let ((add (javascript-get o (%k-key adder))))
       (unless (javascript-callable? add)
         (javascript-throw-type
-          (Str8 append "'" (%k-show add) "' returned for property '" adder "' of object '#<" name ">' is not a function")))
+          (Str8 append "'" (javascript-show add) "' returned for property '" adder "' of object '#<" name ">' is not a function")))
       (let ((record (javascript-get-iterator iterable)))
         (let ((go (fn (self)
                     (let ((step (javascript-iterator-step record)))
@@ -284,7 +284,7 @@
                           (let ((v (first step)))
                             (if entry?
                               (do (unless (javascript-object? v)
-                                    (javascript-throw-type (Str8 append "Iterator value " (%k-show v) " is not an entry object")))
+                                    (javascript-throw-type (Str8 append "Iterator value " (javascript-show v) " is not an entry object")))
                                   (javascript-call add o (list (javascript-get v (%k-key "0")) (javascript-get v (%k-key "1")))))
                               (javascript-call add o (list v)))))
                         (self))))))
@@ -323,7 +323,7 @@
   (fn (_ this args)
     (let ((state (%k-map this "forEach")) (f (%k-arg args)) (t (%k-arg2 args)))
       (unless (javascript-callable? f)
-        (javascript-throw-type (Str8 append (%k-show f) " is not a function")))
+        (javascript-throw-type (Str8 append (javascript-show f) " is not a function")))
       (%k-each state (fn (_ c) (javascript-call f t (list (%k-cell-value c) (%k-cell-key c) this))))
       javascript-undefined)))
 (javascript-method! %k-map-proto "keys" 0
@@ -361,7 +361,7 @@
   (fn (_ this args)
     (let ((state (%k-set this "forEach")) (f (%k-arg args)) (t (%k-arg2 args)))
       (unless (javascript-callable? f)
-        (javascript-throw-type (Str8 append (%k-show f) " is not a function")))
+        (javascript-throw-type (Str8 append (javascript-show f) " is not a function")))
       (%k-each state (fn (_ c) (javascript-call f t (list (%k-cell-key c) (%k-cell-key c) this))))
       javascript-undefined)))
 (%k-size-getter! %k-set-proto (lit set) "get Set.prototype.size")
@@ -412,4 +412,5 @@
                 cells))))
         ()))))
 
-(provide javascript/collections javascript-collection javascript-collection-entries javascript-collection-iterator)
+(provide javascript/collections
+  javascript-show javascript-collection javascript-collection-entries javascript-collection-iterator)

@@ -25,6 +25,7 @@
 (import javascript/iterators)
 (import javascript/generator)
 (import javascript/collections)
+(import javascript/promise javascript-run-jobs)
 (import javascript/console javascript-inspect)
 
 ; (javascript-run SRC) -- SRC, UTF-8 text, run as a sloppy-mode Script: its
@@ -45,6 +46,14 @@
 
 (def %s-js-labels (list (lit js-throw) (lit js-type) (lit js-range) (lit js-reference) (lit js-syntax)))
 
+; Uncaught and the value V, an Error as its name and message
+(def %s-thrown-text
+  (fn (_ v)
+    (Str8 append "Uncaught "
+      (if (if (javascript-object? v) (eq? (javascript-class v) (lit Error)) #f)
+        (guard (_ (javascript-inspect v)) (javascript-string->utf8 (javascript-to-string v)))
+        (javascript-inspect v)))))
+
 ; (javascript-uncaught-text E SRC) -- what node's prompt says of the error E
 ; that left a run of SRC: Uncaught and the value thrown, an Error as its
 ; name and message.  A syntax error from the parser names where in SRC it
@@ -58,11 +67,24 @@
            (guard (_ "") (let ((m (Err text e))) (if (str? m) m (Str8 str m))))))
         ((if (eq? label (lit js-syntax)) (number? (e data)) #f)
          (Str8 append "Uncaught SyntaxError: " (Err text e) " (" (%s-position src (e data)) ")"))
-        (#t
-         (let ((v (javascript-error-value e)))
-           (Str8 append "Uncaught "
-             (if (if (javascript-object? v) (eq? (javascript-class v) (lit Error)) #f)
-               (guard (_ (javascript-inspect v)) (javascript-string->utf8 (javascript-to-string v)))
-               (javascript-inspect v)))))))))
+        (#t (%s-thrown-text (javascript-error-value e)))))))
 
-(provide javascript/script javascript-run javascript-uncaught-text)
+; What node's prompt says of a promise left rejected with REASON and without
+; a handler: an Error as a thrown one; any other value as the error node
+; makes of it
+(def %s-unhandled-text
+  (fn (_ reason)
+    (if (if (javascript-object? reason) (eq? (javascript-class reason) (lit Error)) #f)
+      (%s-thrown-text reason)
+      (Str8 append "Uncaught UnhandledPromiseRejection: This error originated either by throwing inside of an async"
+        " function without a catch block, or by rejecting a promise which was not handled with .catch()."
+        " The promise rejected with the reason \""
+        (guard (_ (javascript-inspect reason)) (javascript-string->utf8 (javascript-to-string reason)))
+        "\"."))))
+
+; (javascript-run-queued) -- the queued jobs run (8.4): what node's prompt
+; says of each promise rejected meanwhile and left without a handler
+(def javascript-run-queued
+  (fn (_) (List map (fn (_ v) (%s-unhandled-text v)) (javascript-run-jobs))))
+
+(provide javascript/script javascript-run javascript-uncaught-text javascript-run-queued)

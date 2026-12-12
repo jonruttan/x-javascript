@@ -53,6 +53,11 @@ Of ES2015 so far:
   they were added, and iterators and `forEach` that see entries deleted
   or added while they run.  A key is found through a `Dict`, by its
   contents or, for an object or a Symbol, by its address.
+- **Promise.** The constructor, `then`, `catch`, `Promise.resolve`,
+  `reject`, `all` and `race`, subclasses through `Symbol.species`, and
+  the job queue: the jobs a Script or a prompt entry queues run after it,
+  in order.  A promise still rejected without a handler once they have
+  run is reported as node's prompt reports it.
 - **Well-known symbols.** All eleven, and what asks for them:
   `Symbol.hasInstance` under `instanceof`, `Symbol.toPrimitive` in every
   conversion, `Symbol.species` where `map`, `filter`, `slice` and
@@ -69,8 +74,8 @@ Of ES2015 so far:
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
-Not yet: `WeakMap`, `WeakSet`, `Promise`,
-`Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
+Not yet: `WeakMap`, `WeakSet`, `Promise.prototype.finally` and the
+later combinators, timers, `Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
 pattern without the symbol), `JSON`, modules, tagged templates, `with`.
 
 Where it differs from node:
@@ -78,7 +83,8 @@ Where it differs from node:
 - **Errors** carry no stack, so an Error prints as node prints one
   without a stack: `[RangeError: bad]`. An error that leaves a Script
   prints `Uncaught RangeError: bad` on standard error, and the run exits
-  with status 1.
+  with status 1.  So does a promise left rejected without a handler once
+  the jobs have run.
 - **Numbers** print with the platform's 15 significant digits, so
   `0.1 + 0.2` prints `0.3`, where Number::toString's shortest
   round-trip form is `0.30000000000000004`.
@@ -102,6 +108,7 @@ Where it differs from node:
       iterators.x  Symbol and the built-in iterators
       generator.x  generator functions, objects and their driver
       collections.x  Map and Set and their iterators
+      promise.x    Promise and the job queue
       console.x    console, util.format and util.inspect
       script.x     a Script parsed, compiled and run
       repl.x       the prompt and the batch run
