@@ -8,12 +8,15 @@
 ;
 ; The prompt is node's: "> ", each entry run as a Script and its completion
 ; value shown, an entry the parser ran out of continued under "... ", and
-; an error shown as Uncaught and what was thrown.
+; an error shown as Uncaught and what was thrown.  The jobs an entry queued
+; run after it is shown, and a promise they leave rejected without a
+; handler is shown as Uncaught and its reason.
 ;
 ; With -f, x.sh puts the program's text on the stream after the call of
 ; main, the user's standard input on descriptor 3: the batch run reads the
-; text, gives the program descriptor 3 as its standard input, and exits 1
-; when an error leaves the program, its text on standard error.
+; text, gives the program descriptor 3 as its standard input, runs the jobs
+; it queued, and exits 1 when an error leaves the program or a promise is
+; left rejected without a handler, its text on standard error.
 
 (module javascript/repl)
 (import x/type/list)
@@ -25,7 +28,7 @@
 (import x/repl/line)
 (import x/repl/lang)
 (import x/core/doors int= char->int str-byte-len)
-(import javascript/script javascript-run javascript-uncaught-text)
+(import javascript/script javascript-run javascript-uncaught-text javascript-run-queued)
 (import javascript/console javascript-inspect)
 
 (def %r-out (fn (_ fd text) (File write fd text (str-byte-len text))))
@@ -50,7 +53,9 @@
 ; The seam the line editor calls with a finished line
 (def javascript-eval-line
   (fn (_ line)
-    (unless (int= (str-byte-len line) 0) (%r-entry line))
+    (unless (int= (str-byte-len line) 0)
+      (%r-entry line)
+      (List for-each (fn (_ text) (%r-out 1 (Str8 append text "\n"))) (javascript-run-queued)))
     ()))
 
 (def javascript-repl-register!
@@ -95,7 +100,10 @@
     (let ((src (%r-source)))
       (guard (_ ()) (do (Sys dup2 3 0) (Sys close 3)))
       (guard (e (do (%r-out 2 (Str8 append (javascript-uncaught-text e src) "\n")) (Sys exit 1)))
-        (javascript-run src))
+        (let ((unhandled (do (javascript-run src) (javascript-run-queued))))
+          (unless (null? unhandled)
+            (%r-out 2 (Str8 append (first unhandled) "\n"))
+            (Sys exit 1))))
       (Sys exit 0))))
 
 (provide javascript/repl javascript-eval-line javascript-repl-register! javascript-leads? javascript-batch)
