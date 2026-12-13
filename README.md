@@ -69,8 +69,10 @@ Of ES2015 so far:
   `Symbol.split`, `replace`, `match` and `search` in String's methods of
   those names; `Array.prototype[Symbol.unscopables]`.
 - **Built-ins.** `Object` (`keys`, `create`, `defineProperty`,
-  `getOwnPropertyDescriptor`, `getOwnPropertyNames`, `getPrototypeOf`,
-  `setPrototypeOf`, `preventExtensions`), `Function.prototype` (`call`,
+  `defineProperties`, `getOwnPropertyDescriptor`, `getOwnPropertyNames`,
+  `getOwnPropertySymbols`, `getPrototypeOf`, `setPrototypeOf`, `assign`,
+  `is`, `preventExtensions`, `freeze`, `seal`, `isFrozen`, `isSealed`), a
+  String object's units as its own index properties, `Function.prototype` (`call`,
   `apply`, `bind`), `Boolean`, `Number`, `Math`, `String.prototype`'s
   common methods, `Array` and its common methods, the `Error`
   constructors, `parseInt`, `parseFloat`, `isNaN`, `isFinite`.

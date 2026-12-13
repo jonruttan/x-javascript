@@ -33,12 +33,14 @@
   javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set! javascript-callable? javascript-constructor?
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-throw-range javascript-key->string
   javascript-flags-all javascript-data? javascript-prop-value javascript-prop-getter javascript-prop-setter javascript-prop-flags
-  javascript-prop-enumerable? javascript-own javascript-define! javascript-define-accessor! javascript-own-keys
+  javascript-prop-enumerable? javascript-prop-writable? javascript-prop-configurable? javascript-prop-flags-set!
+  javascript-own javascript-define! javascript-define-accessor! javascript-own-keys
   javascript-extensible? javascript-prevent-extensions! javascript-array-set-length!
   javascript-call javascript-construct javascript-object-has? javascript-object-delete!)
 (import javascript/runtime
   javascript-boolean? javascript-truthy? javascript-to-number javascript-to-string javascript-to-object javascript-to-key
   javascript-to-integer javascript-to-int32 javascript-to-uint32 javascript-string->number javascript-get javascript-put! javascript-strict-equal?
+  javascript-same-value? javascript-string-object-own!
   javascript-key->text javascript-get-method javascript-ordinary-has-instance)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-function-prototype javascript-global-object
@@ -198,7 +200,8 @@
 ; does for an ordinary object: absent fields keep what the property had
 (def %b-define-from-descriptor!
   (fn (_ o k desc)
-    (unless (javascript-object? desc) (javascript-throw-type "Property description must be an object"))
+    (unless (javascript-object? desc)
+      (javascript-throw-type (Str8 append "Property description must be an object: " (javascript-string->utf8 (javascript-to-string desc)))))
     (let ((field (fn (_ name) (let ((key (%b-key name))) (if (javascript-object-has? desc key) (javascript-get desc key) ())))))
       (let ((value (field "value")) (writable (field "writable")) (get (field "get")) (set (field "set"))
             (enumerable (field "enumerable")) (configurable (field "configurable"))
@@ -249,16 +252,85 @@
         (javascript-throw-type "Object prototype may only be an Object or null"))
       (let ((o (javascript-object-make (lit Object) p)))
         (let ((props (%b-arg args 1)))
-          (unless (javascript-undefined? props)
-            (let ((ps (javascript-to-object props)))
-              (List for-each (fn (_ k) (%b-define-from-descriptor! o k (javascript-get ps k)))
-                (List filter (fn (_ k) (javascript-prop-enumerable? (javascript-own ps k))) (javascript-own-keys ps))))))
+          (unless (javascript-undefined? props) (%b-define-properties! o props)))
         o))))
+
+; ObjectDefineProperties (19.1.2.3.1): each enumerable own descriptor of
+; PROPS read, then each defined on O
+(def %b-define-properties!
+  (fn (_ o props)
+    (let ((ps (javascript-to-object props)))
+      (let ((descs (List map (fn (_ k) (pair k (javascript-get ps k)))
+                     (List filter (fn (_ k) (javascript-prop-enumerable? (javascript-own ps k))) (javascript-own-keys ps)))))
+        (List for-each (fn (_ d) (%b-define-from-descriptor! o (first d) (rest d))) descs)))))
+
+(javascript-method! %b-object "defineProperties" 2
+  (fn (_ this args)
+    (let ((o (%b-arg args 0)))
+      (unless (javascript-object? o) (javascript-throw-type "Object.defineProperties called on non-object"))
+      (%b-define-properties! o (%b-arg args 1))
+      o)))
+
+(javascript-method! %b-object "getOwnPropertySymbols" 1
+  (fn (_ this args)
+    (javascript-array-of (List filter javascript-symbol? (javascript-own-keys (javascript-to-object (%b-arg args 0)))))))
+
+(javascript-method! %b-object "is" 2
+  (fn (_ this args) (javascript-same-value? (%b-arg args 0) (%b-arg args 1))))
+
+; Object.assign (19.1.2.1): each source's enumerable own properties, in key
+; order, read with Get and written with a Set that throws
+(javascript-method! %b-object "assign" 2
+  (fn (_ this args)
+    (let ((to (javascript-to-object (%b-arg args 0))))
+      (List for-each
+        (fn (_ source)
+          (unless (javascript-nullish? source)
+            (let ((from (javascript-to-object source)))
+              (List for-each
+                (fn (_ k)
+                  (let ((p (javascript-own from k)))
+                    (when (if (null? p) #f (javascript-prop-enumerable? p))
+                      (javascript-put! to k (javascript-get from k) #t))))
+                (javascript-own-keys from)))))
+        (if (null? args) () (rest args)))
+      to)))
 
 (javascript-method! %b-object "preventExtensions" 1
   (fn (_ this args) (let ((o (%b-arg args 0))) (when (javascript-object? o) (javascript-prevent-extensions! o)) o)))
 (javascript-method! %b-object "isExtensible" 1
   (fn (_ this args) (let ((o (%b-arg args 0))) (if (javascript-object? o) (javascript-extensible? o) #f))))
+
+; SetIntegrityLevel (7.3.14): O made non-extensible, each own property
+; non-configurable and, when FROZEN, each data property read-only
+(def %b-integrity!
+  (fn (_ o frozen)
+    (when (javascript-object? o)
+      (javascript-prevent-extensions! o)
+      (List for-each
+        (fn (_ k)
+          (let ((p (javascript-own o k)))
+            (javascript-prop-flags-set! p
+              (int& (javascript-prop-flags p) (if (if frozen (javascript-data? p) #f) 2 3)))))
+        (javascript-own-keys o)))
+    o))
+
+; TestIntegrityLevel (7.3.15)
+(def %b-integrity?
+  (fn (_ o frozen)
+    (if (not (javascript-object? o)) #t
+      (if (javascript-extensible? o) #f
+        (List all?
+          (fn (_ k)
+            (let ((p (javascript-own o k)))
+              (if (javascript-prop-configurable? p) #f
+                (if (if frozen (javascript-data? p) #f) (not (javascript-prop-writable? p)) #t))))
+          (javascript-own-keys o))))))
+
+(javascript-method! %b-object "freeze" 1 (fn (_ this args) (%b-integrity! (%b-arg args 0) #t)))
+(javascript-method! %b-object "seal" 1 (fn (_ this args) (%b-integrity! (%b-arg args 0) #f)))
+(javascript-method! %b-object "isFrozen" 1 (fn (_ this args) (%b-integrity? (%b-arg args 0) #t)))
+(javascript-method! %b-object "isSealed" 1 (fn (_ this args) (%b-integrity? (%b-arg args 0) #f)))
 
 ; --- Function (19.2) ---------------------------------------------------------------
 
@@ -501,7 +573,7 @@
       (let ((s (if (null? args) "" (javascript-to-string (first args)))))
         (let ((o (javascript-object-make (lit String) (%b-proto-from nt %b-string-proto))))
           (javascript-internal-set! o s)
-          (javascript-define! o (%b-key "length") (javascript-string-length s) 0)
+          (javascript-string-object-own! o s)
           o)))))
 
 ; thisStringValue (21.1.3), and RequireObjectCoercible then ToString for
