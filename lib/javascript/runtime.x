@@ -107,21 +107,28 @@
                        (self (rest names))))))))
       (try (if (eq? hint (lit string)) (list %js-key-toString %js-key-valueOf) (list %js-key-valueOf %js-key-toString))))))
 
+; The TypeError for calling V, which cannot be called, named as V8 names
+; it: its type, then a primitive's value
+(def javascript-throw-not-callable
+  (fn (_ v)
+    (javascript-throw-type
+      (Str8 append (javascript-typeof v)
+        (match
+          ((javascript-string? v) (Str8 append " \"" (javascript-string->utf8 v) "\""))
+          ((if (javascript-number? v) #t (javascript-boolean? v)) (Str8 append " " (javascript-string->utf8 (javascript-to-string v))))
+          ((eq? v javascript-null) " null")
+          (#t ""))
+        " is not a function"))))
+
 ; GetMethod (7.3.9): V's property KEY, nil when it is undefined or null, a
-; TypeError when it is something that cannot be called, named as V8 names it
+; TypeError when it is something that cannot be called
 (def javascript-get-method
   (fn (_ v k)
     (let ((m (javascript-get v k)))
       (match
         ((javascript-nullish? m) ())
         ((javascript-callable? m) m)
-        (#t (javascript-throw-type
-              (Str8 append (javascript-typeof m)
-                (match
-                  ((javascript-string? m) (Str8 append " \"" (javascript-string->utf8 m) "\""))
-                  ((if (javascript-number? m) #t (javascript-boolean? m)) (Str8 append " " (javascript-string->utf8 (javascript-to-string m))))
-                  (#t ""))
-                " is not a function")))))))
+        (#t (javascript-throw-not-callable m))))))
 
 ; ToPrimitive (7.1.1), HINT 'string, 'number or 'default: an object's
 ; Symbol.toPrimitive method, given the hint's name, before its valueOf and
@@ -512,7 +519,7 @@
   javascript-boolean? javascript-typeof javascript-truthy?
   javascript-to-primitive javascript-to-number javascript-to-string javascript-to-object javascript-string-object-own! javascript-to-key
   javascript-to-property-key javascript-to-integer javascript-to-uint32 javascript-to-int32 javascript-string->number
-  javascript-get javascript-get-method javascript-put! javascript-delete! javascript-in
+  javascript-get javascript-get-method javascript-throw-not-callable javascript-put! javascript-delete! javascript-in
   javascript-instanceof javascript-ordinary-has-instance javascript-key->text
   javascript-strict-equal? javascript-loose-equal? javascript-same-value?
   javascript-plus javascript-minus javascript-times javascript-divide javascript-remainder

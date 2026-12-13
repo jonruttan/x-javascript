@@ -74,7 +74,9 @@ Of ES2015 so far:
   `is`, `preventExtensions`, `freeze`, `seal`, `isFrozen`, `isSealed`), a
   String object's units as its own index properties, `Function.prototype` (`call`,
   `apply`, `bind`), `Boolean`, `Number`, `Math`, `String.prototype`'s
-  common methods, `Array` and its common methods, the `Error`
+  common methods, `Array` with every ES2015 method (`from` and `of`
+  constructing through a subclass, `splice`, `find`, `findIndex`, `fill`,
+  `copyWithin`, `lastIndexOf`, `reduceRight` among them), the `Error`
   constructors, `parseInt`, `parseFloat`, `isNaN`, `isFinite`.
 - **console.** `log`, `info`, `debug`, `error` and `warn`, formatting as
   node's `util.format` and `util.inspect` do with their defaults: depth
