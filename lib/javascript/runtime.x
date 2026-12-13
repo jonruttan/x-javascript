@@ -253,9 +253,18 @@
                               ((javascript-string? v) (lit String)) (#t (lit Symbol)))
                        proto)))
               (javascript-internal-set! o v)
-              (when (javascript-string? v)
-                (javascript-define! o %js-key-length (javascript-string-length v) 0))
+              (when (javascript-string? v) (javascript-string-object-own! o v))
               o))))))
+
+; A String exotic object's own properties (9.4.3): each index of S an
+; enumerable, read-only unit, and its length
+(def javascript-string-object-own!
+  (fn (_ o s)
+    (let ((n (javascript-string-length s)))
+      (List for-each
+        (fn (_ i) (javascript-define! o (str->sym (Str8 str i)) (javascript-string-slice s i (int+ i 1)) 2))
+        (List range 0 n))
+      (javascript-define! o %js-key-length n 0))))
 
 ; ToInteger (7.1.4)
 (def javascript-to-integer
@@ -501,7 +510,7 @@
 
 (provide javascript/runtime
   javascript-boolean? javascript-typeof javascript-truthy?
-  javascript-to-primitive javascript-to-number javascript-to-string javascript-to-object javascript-to-key
+  javascript-to-primitive javascript-to-number javascript-to-string javascript-to-object javascript-string-object-own! javascript-to-key
   javascript-to-property-key javascript-to-integer javascript-to-uint32 javascript-to-int32 javascript-string->number
   javascript-get javascript-get-method javascript-put! javascript-delete! javascript-in
   javascript-instanceof javascript-ordinary-has-instance javascript-key->text

@@ -233,7 +233,8 @@
           (if (if (null? own) #f (javascript-prop-enumerable? own)) "" (javascript-string->utf8 t)))
         ""))))
 
-; The keys shown: O's own enumerable keys, the indices of an array left out
+; The keys shown: O's own enumerable keys, the indices of an array or a
+; String object left out
 (def %i-keys
   (fn (_ o skip-indices)
     (List filter
@@ -254,7 +255,8 @@
       (let ((constructor (%i-constructor-name ctx o level))
             (class (javascript-class o)))
         (let ((array? (%i-array-like? o)))
-          (let ((keys (%i-keys o array?)))
+          ; a String object's units are in its text, not its keys
+          (let ((keys (%i-keys o (if array? #t (eq? class (lit String))))))
             (match
               (array?
                (let ((len (%i-length o)))

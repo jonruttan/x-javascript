@@ -183,7 +183,8 @@
 (def javascript-prop-getter (fn (_ p) (Vector ref 0 p)))
 (def javascript-prop-setter (fn (_ p) (Vector ref 1 p)))
 (def javascript-prop-flags (fn (_ p) (Vector ref (int- (Vector length p) 1) p)))
-(def javascript-prop-writable? (fn (_ p) (not (int= (int& (javascript-prop-flags p) %js-w) 0))))
+(def javascript-prop-flags-set! (fn (_ p flags) (Vector set! (int- (Vector length p) 1) flags p)))
+(def javascript-prop-writable?(fn (_ p) (not (int= (int& (javascript-prop-flags p) %js-w) 0))))
 (def javascript-prop-enumerable? (fn (_ p) (not (int= (int& (javascript-prop-flags p) %js-e) 0))))
 (def javascript-prop-configurable? (fn (_ p) (not (int= (int& (javascript-prop-flags p) %js-c) 0))))
 
@@ -349,7 +350,7 @@
   javascript-throw-type javascript-throw-range javascript-throw-reference javascript-throw-syntax javascript-throw
   javascript-key-of-string javascript-key->string javascript-array-index
   javascript-flags-all javascript-data? javascript-prop-value javascript-prop-getter javascript-prop-setter
-  javascript-prop-flags javascript-prop-writable? javascript-prop-enumerable? javascript-prop-configurable?
+  javascript-prop-flags javascript-prop-flags-set! javascript-prop-writable? javascript-prop-enumerable? javascript-prop-configurable?
   javascript-own javascript-define! javascript-define-accessor! javascript-own-keys
   javascript-array-length javascript-array-set-length!
   javascript-call javascript-construct
