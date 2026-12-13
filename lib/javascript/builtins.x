@@ -40,7 +40,7 @@
 (import javascript/runtime
   javascript-boolean? javascript-truthy? javascript-to-number javascript-to-string javascript-to-object javascript-to-key
   javascript-to-integer javascript-to-int32 javascript-to-uint32 javascript-string->number javascript-get javascript-put! javascript-strict-equal?
-  javascript-same-value? javascript-string-object-own!
+  javascript-same-value? javascript-string-object-own! javascript-throw-not-callable
   javascript-key->text javascript-get-method javascript-ordinary-has-instance)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-function-prototype javascript-global-object
@@ -795,6 +795,15 @@
 (def %b-length (fn (_ o) (let ((n (javascript-to-integer (javascript-get o (%b-key "length"))))) (if (javascript-int? n) (if (int< n 0) 0 n) 0))))
 (def %b-index-key (fn (_ i) (str->sym (Str8 str i))))
 
+; A relative index V of a length LEN (22.1.3): from the end when negative,
+; clamped to 0 and LEN, D when V is undefined
+(def %b-relative
+  (fn (_ v len d)
+    (if (javascript-undefined? v) d
+      (let ((i (javascript-to-integer v)))
+        (if (javascript-int? i) (if (int< i 0) (%b-max 0 (int+ len i)) (%b-min i len))
+          (if (javascript-num< i 0) 0 len))))))
+
 (javascript-method! %b-array-proto "push" 1
   (fn (_ this args)
     (let ((o (javascript-to-object this)))
@@ -839,17 +848,32 @@
                       (let ((k (%b-index-key i)))
                         (if (if (javascript-object-has? o k) (javascript-strict-equal? (javascript-get o k) x) #f) i (self (int+ i 1))))
                       -1))))
-          (go (%b-clamp (%b-arg args 1) n)))))))
+          (go (%b-relative (%b-arg args 1) n 0)))))))
 
-; V as text for a message, or "value" when converting it throws
-(def %b-show (fn (_ v) (guard (_ "value") (javascript-string->utf8 (javascript-to-string v)))))
+; lastIndexOf (22.1.3.14): from fromIndex, or the last index, down
+(javascript-method! %b-array-proto "lastIndexOf" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)) (x (%b-arg args 0)))
+      (let ((n (%b-length o)))
+        (let ((from (if (pair? (rest args))
+                      (let ((i (javascript-to-integer (first (rest args)))))
+                        (if (javascript-int? i) (if (int< i 0) (int+ n i) (%b-min i (int- n 1)))
+                          (if (javascript-num< i 0) -1 (int- n 1))))
+                      (int- n 1))))
+          (let ((go (fn (self i)
+                      (if (int< i 0) -1
+                        (let ((k (%b-index-key i)))
+                          (if (if (javascript-object-has? o k) (javascript-strict-equal? (javascript-get o k) x) #f) i (self (int- i 1))))))))
+            (go from)))))))
+
+; The callback argument F, a TypeError when it cannot be called
+(def %b-callback (fn (_ f) (if (javascript-callable? f) f (javascript-throw-not-callable f))))
 
 ; The callback on each element of THIS that is there, with its index and
 ; the object; STEP sees the index, the element and what the callback answered
 (def %b-each
   (fn (_ this args step)
-    (let ((o (javascript-to-object this)) (f (%b-arg args 0)) (t (%b-arg args 1)))
-      (unless (javascript-callable? f) (javascript-throw-type (Str8 append (%b-show f) " is not a function")))
+    (let ((o (javascript-to-object this)) (f (%b-callback (%b-arg args 0))) (t (%b-arg args 1)))
       (let ((n (%b-length o)))
         (List for-each
           (fn (_ i)
@@ -887,36 +911,127 @@
       (%b-each this args (fn (_ i v r) (unless (javascript-truthy? r) (set! ok #f))))
       ok)))
 
-(javascript-method! %b-array-proto "reduce" 1
-  (fn (_ this args)
-    (let ((o (javascript-to-object this)) (f (%b-arg args 0)))
-      (unless (javascript-callable? f) (javascript-throw-type "reduce callback is not a function"))
-      (let ((present (List filter (fn (_ i) (javascript-object-has? o (%b-index-key i))) (List range 0 (%b-length o)))))
+; reduce (22.1.3.18) and reduceRight (22.1.3.19): F folded over the indices
+; that are there, in the order ORDER puts them
+(def %b-reduce
+  (fn (_ this args order)
+    (let ((o (javascript-to-object this)) (f (%b-callback (%b-arg args 0))))
+      (let ((present (order (List filter (fn (_ i) (javascript-object-has? o (%b-index-key i))) (List range 0 (%b-length o))))))
         (let ((start (if (pair? (rest args)) (first (rest args))
                        (if (null? present) (javascript-throw-type "Reduce of empty array with no initial value")
                          (javascript-get o (%b-index-key (first present))))))
               (from (if (pair? (rest args)) present (rest present))))
           (List fold (fn (_ acc i) (javascript-call f javascript-undefined (list acc (javascript-get o (%b-index-key i)) i o))) start from))))))
 
+(javascript-method! %b-array-proto "reduce" 1 (fn (_ this args) (%b-reduce this args (fn (_ is) is))))
+(javascript-method! %b-array-proto "reduceRight" 1 (fn (_ this args) (%b-reduce this args (fn (_ is) (List reverse is)))))
+
+; find (22.1.3.8) and findIndex (22.1.3.9): the first index, holes included,
+; whose element the predicate holds for, nil when none
+(def %b-find
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)) (f (%b-callback (%b-arg args 0))) (t (%b-arg args 1)))
+      (let ((n (%b-length o)))
+        (let ((go (fn (self i)
+                    (if (int< i n)
+                      (let ((v (javascript-get o (%b-index-key i))))
+                        (if (javascript-truthy? (javascript-call f t (list v i o))) (pair i v) (self (int+ i 1))))
+                      ()))))
+          (go 0))))))
+
+(javascript-method! %b-array-proto "find" 1
+  (fn (_ this args) (let ((hit (%b-find this args))) (if (null? hit) javascript-undefined (rest hit)))))
+(javascript-method! %b-array-proto "findIndex" 1
+  (fn (_ this args) (let ((hit (%b-find this args))) (if (null? hit) -1 (first hit)))))
+
+; fill (22.1.3.6)
+(javascript-method! %b-array-proto "fill" 1
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((n (%b-length o)) (v (%b-arg args 0)))
+        (let ((from (%b-relative (%b-arg args 1) n 0)) (to (%b-relative (%b-arg args 2) n n)))
+          (when (int< from to)
+            (List for-each (fn (_ i) (javascript-put! o (%b-index-key i) v #t)) (List range from to)))
+          o)))))
+
+; copyWithin (22.1.3.3): the elements from start to end copied to target,
+; back to front when the two overlap that way; a hole copies as a delete
+(javascript-method! %b-array-proto "copyWithin" 2
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((n (%b-length o)))
+        (let ((to (%b-relative (%b-arg args 0) n 0))
+              (from (%b-relative (%b-arg args 1) n 0))
+              (end (%b-relative (%b-arg args 2) n n)))
+          (let ((count (%b-min (int- end from) (int- n to))))
+            (when (int< 0 count)
+              (let ((steps (List range 0 count)))
+                (List for-each
+                  (fn (_ s)
+                    (let ((fk (%b-index-key (int+ from s))) (tk (%b-index-key (int+ to s))))
+                      (if (javascript-object-has? o fk)
+                        (javascript-put! o tk (javascript-get o fk) #t)
+                        (%b-delete! o tk))))
+                  (if (if (int< from to) (int< to (int+ from count)) #f) (List reverse steps) steps))))
+            o))))))
+
+; DeletePropertyOrThrow (7.3.10)
+(def %b-delete!
+  (fn (_ o k)
+    (unless (javascript-object-delete! o k)
+      (javascript-throw-type (Str8 append "Cannot delete property '" (javascript-string->utf8 (javascript-key->text k)) "' of "
+        (javascript-string->utf8 (javascript-call (javascript-get %b-object-proto (%b-key "toString")) o ())))))))
+
+; splice (22.1.3.25)
+(javascript-method! %b-array-proto "splice" 2
+  (fn (_ this args)
+    (let ((o (javascript-to-object this)))
+      (let ((n (%b-length o)))
+        (let ((start (%b-relative (if (null? args) javascript-undefined (first args)) n 0))
+              (items (if (if (pair? args) (pair? (rest args)) #f) (rest (rest args)) ())))
+          (let ((dc (match ((null? args) 0)
+                           ((null? (rest args)) (int- n start))
+                           (#t (let ((d (javascript-to-integer (first (rest args)))))
+                                 (if (javascript-int? d) (%b-max 0 (%b-min d (int- n start)))
+                                   (if (javascript-num< d 0) 0 (int- n start)))))))
+                (ic (List length items)))
+            (let ((out (%b-species-create o dc)))
+              (List for-each
+                (fn (_ i)
+                  (let ((k (%b-index-key (int+ start i))))
+                    (when (javascript-object-has? o k) (%b-create! out i (javascript-get o k)))))
+                (List range 0 dc))
+              (javascript-put! out (%b-key "length") dc #t)
+              ; the elements after the deleted ones moved to follow the items
+              (let ((move (fn (_ k)
+                            (let ((fk (%b-index-key (int+ k dc))) (tk (%b-index-key (int+ k ic))))
+                              (if (javascript-object-has? o fk) (javascript-put! o tk (javascript-get o fk) #t) (%b-delete! o tk))))))
+                (match
+                  ((int< ic dc)
+                    (do (List for-each move (List range start (int- n dc)))
+                        (List for-each (fn (_ k) (%b-delete! o (%b-index-key k))) (List reverse (List range (int+ (int- n dc) ic) n)))))
+                  ((int< dc ic)
+                    (List for-each move (List reverse (List range start (int- n dc)))))
+                  (#t ())))
+              (List fold (fn (_ i v) (do (javascript-put! o (%b-index-key i) v #t) (int+ i 1))) start items)
+              (javascript-put! o (%b-key "length") (int+ (int- n dc) ic) #t)
+              out)))))))
+
 (javascript-method! %b-array-proto "slice" 2
   (fn (_ this args)
     (let ((o (javascript-to-object this)))
       (let ((len (%b-length o)))
-        (let ((rel (fn (_ v d) (if (javascript-undefined? v) d
-                                 (let ((i (javascript-to-integer v)))
-                                   (if (javascript-int? i) (if (int< i 0) (%b-max 0 (int+ len i)) (%b-min i len))
-                                     (if (javascript-num< i 0) 0 len)))))))
-          (let ((from (rel (%b-arg args 0) 0)) (to (rel (%b-arg args 1) len)))
-            (let ((count (if (int< from to) (int- to from) 0)))
-              (let ((out (%b-species-create o count)))
-                ; the elements that are there, holes left holes
-                (List for-each
-                  (fn (_ i)
-                    (let ((k (%b-index-key i)))
-                      (when (javascript-object-has? o k) (%b-create! out (int- i from) (javascript-get o k)))))
-                  (if (int< from to) (List range from to) ()))
-                (javascript-put! out (%b-key "length") count #t)
-                out))))))))
+        (let ((from (%b-relative (%b-arg args 0) len 0)) (to (%b-relative (%b-arg args 1) len len)))
+          (let ((count (if (int< from to) (int- to from) 0)))
+            (let ((out (%b-species-create o count)))
+              ; the elements that are there, holes left holes
+              (List for-each
+                (fn (_ i)
+                  (let ((k (%b-index-key i)))
+                    (when (javascript-object-has? o k) (%b-create! out (int- i from) (javascript-get o k)))))
+                (if (int< from to) (List range from to) ()))
+              (javascript-put! out (%b-key "length") count #t)
+              out)))))))
 
 ; IsConcatSpreadable (22.1.3.1.1): Symbol.isConcatSpreadable when it says,
 ; else whether V is an array

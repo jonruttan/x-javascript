@@ -21,13 +21,14 @@
 (import javascript/number javascript-int?)
 (import javascript/object
   javascript-undefined javascript-undefined? javascript-nullish? javascript-object? javascript-object-make javascript-class
-  javascript-internal javascript-internal-set! javascript-callable? javascript-call
+  javascript-internal javascript-internal-set! javascript-callable? javascript-call javascript-constructor? javascript-construct
+  javascript-flags-all
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-define!
   javascript-symbol? javascript-symbol-make javascript-symbol-description
   javascript-symbol-has-instance javascript-symbol-is-concat-spreadable javascript-symbol-iterator javascript-symbol-match
   javascript-symbol-replace javascript-symbol-search javascript-symbol-species javascript-symbol-split
   javascript-symbol-to-primitive javascript-symbol-to-string-tag javascript-symbol-unscopables)
-(import javascript/runtime javascript-get javascript-to-string javascript-to-object javascript-to-integer)
+(import javascript/runtime javascript-get javascript-put! javascript-to-string javascript-to-object javascript-to-integer)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-native javascript-method!
   javascript-array-of javascript-array-list)
@@ -218,16 +219,26 @@
         (javascript-throw-type (Str8 append (javascript-string->utf8 (javascript-to-string items)) " is not iterable")))
       (unless (if (javascript-undefined? f) #t (javascript-callable? f))
         (javascript-throw-type (Str8 append (javascript-string->utf8 (javascript-to-string f)) " is not a function")))
-      (let ((found (if (javascript-nullish? (javascript-get items javascript-symbol-iterator))
-                      (javascript-array-list (javascript-to-object items))
-                      (javascript-iterable-list items))))
-        (javascript-array-of
-          (if (javascript-undefined? f) found
-            (let ((go (fn (self vs i acc)
-                        (if (null? vs) (List reverse acc)
-                          (self (rest vs) (int+ i 1) (pair (javascript-call f receiver (list (first vs) i)) acc))))))
-              (go found 0 ()))))))))
+      (let ((iterable (not (javascript-nullish? (javascript-get items javascript-symbol-iterator)))))
+        (let ((found (if iterable (javascript-iterable-list items) (javascript-array-list (javascript-to-object items)))))
+          (%t-array-from this (if iterable () (list (List length found)))
+            (if (javascript-undefined? f) found
+              (let ((go (fn (self vs i acc)
+                          (if (null? vs) (List reverse acc)
+                            (self (rest vs) (int+ i 1) (pair (javascript-call f receiver (list (first vs) i)) acc))))))
+                (go found 0 ())))))))))
 
-(javascript-method! %t-array "of" 0 (fn (_ this args) (javascript-array-of args)))
+(javascript-method! %t-array "of" 0 (fn (_ this args) (%t-array-from this (list (List length args)) args)))
+
+; What Array.from and Array.of make (22.1.2.1, 22.1.2.3): an Array, or C
+; constructed with ARGS when C is another constructor, given the values VS
+; and its length
+(def %t-array-from
+  (fn (_ c args vs)
+    (if (if (eq? c %t-array) #t (not (javascript-constructor? c))) (javascript-array-of vs)
+      (let ((a (javascript-construct c args c)))
+        (List fold (fn (_ i v) (do (javascript-define! a (%t-key (Str8 str i)) v javascript-flags-all) (int+ i 1))) 0 vs)
+        (javascript-put! a (%t-key "length") (List length vs) #t)
+        a))))
 
 (provide javascript/iterators)
