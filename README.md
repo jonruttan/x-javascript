@@ -58,6 +58,10 @@ Of ES2015 so far:
   the job queue: the jobs a Script or a prompt entry queues run after it,
   in order.  A promise still rejected without a handler once they have
   run is reported as node's prompt reports it.
+- **JSON.** `parse` with a reviver, its SyntaxErrors worded as V8's;
+  `stringify` with a replacer function or array, a gap, `toJSON`, lone
+  surrogates escaped, and V8's TypeError naming the path around a
+  circular structure.
 - **Well-known symbols.** All eleven, and what asks for them:
   `Symbol.hasInstance` under `instanceof`, `Symbol.toPrimitive` in every
   conversion, `Symbol.species` where `map`, `filter`, `slice` and
@@ -76,7 +80,7 @@ Of ES2015 so far:
 
 Not yet: `WeakMap`, `WeakSet`, `Promise.prototype.finally` and the
 later combinators, timers, `Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
-pattern without the symbol), `JSON`, modules, tagged templates, `with`.
+pattern without the symbol), modules, tagged templates, `with`.
 
 Where it differs from node:
 
@@ -109,6 +113,7 @@ Where it differs from node:
       generator.x  generator functions, objects and their driver
       collections.x  Map and Set and their iterators
       promise.x    Promise and the job queue
+      json.x       JSON.parse and JSON.stringify
       console.x    console, util.format and util.inspect
       script.x     a Script parsed, compiled and run
       repl.x       the prompt and the batch run
