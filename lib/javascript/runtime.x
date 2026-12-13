@@ -249,7 +249,7 @@
   (fn (_ v)
     (match
       ((javascript-object? v) v)
-      ((javascript-nullish? v) (javascript-throw-type (Str8 append "Cannot convert " (javascript-to-string v) " to object")))
+      ((javascript-nullish? v) (javascript-throw-type "Cannot convert undefined or null to object"))
       (#t (let ((proto (javascript-intrinsic
                          (match ((javascript-boolean? v) (lit BooleanPrototype))
                                 ((javascript-number? v) (lit NumberPrototype))

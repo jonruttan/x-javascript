@@ -73,8 +73,10 @@ Of ES2015 so far:
   `getOwnPropertySymbols`, `getPrototypeOf`, `setPrototypeOf`, `assign`,
   `is`, `preventExtensions`, `freeze`, `seal`, `isFrozen`, `isSealed`), a
   String object's units as its own index properties, `Function.prototype` (`call`,
-  `apply`, `bind`), `Boolean`, `Number`, `Math`, `String.prototype`'s
-  common methods, `Array` with every ES2015 method (`from` and `of`
+  `apply`, `bind`), `Boolean`, `Number`, `Math`, `String` with every
+  ES2015 method but `normalize` and `localeCompare` (`fromCodePoint`, `raw`,
+  `codePointAt`, `startsWith`, `endsWith`, `includes`, `repeat`,
+  `lastIndexOf`, and Annex B's `substr`), `Array` with every ES2015 method (`from` and `of`
   constructing through a subclass, `splice`, `find`, `findIndex`, `fill`,
   `copyWithin`, `lastIndexOf`, `reduceRight` among them), the `Error`
   constructors, `parseInt`, `parseFloat`, `isNaN`, `isFinite`.
@@ -84,7 +86,9 @@ Of ES2015 so far:
 
 Not yet: `WeakMap`, `WeakSet`, `Promise.prototype.finally` and the
 later combinators, timers, `Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
-pattern without the symbol), modules, tagged templates, `with`.
+pattern without the symbol), modules, tagged templates, `with`; the
+Unicode tables behind `normalize`, `localeCompare` and case mapping past
+ASCII.
 
 Where it differs from node:
 
