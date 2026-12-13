@@ -26,6 +26,7 @@
 (import javascript/generator)
 (import javascript/collections)
 (import javascript/promise javascript-run-jobs)
+(import javascript/json)
 (import javascript/console javascript-inspect)
 
 ; (javascript-run SRC) -- SRC, UTF-8 text, run as a sloppy-mode Script: its
