@@ -16,7 +16,7 @@
 (import x/type/str)
 (import x/type/vector)
 (import x/num/float Float float-of f-add f-sub f-div f-eq f-lt)
-(import x/core/doors int+ int- int< int= int& str->sym)
+(import x/core/doors int+ int- int* int< int= int& int>> str->sym)
 (import javascript/string
   javascript-string? javascript-string-of-units javascript-string-of-utf8 javascript-string-units javascript-string-length
   javascript-string-unit javascript-string-slice javascript-string-concat javascript-string<? javascript-string->utf8)
@@ -576,12 +576,17 @@
           (javascript-string-object-own! o s)
           o)))))
 
-; thisStringValue (21.1.3), and RequireObjectCoercible then ToString for
-; the generic methods
-(def %b-this-string
-  (fn (_ this)
-    (if (javascript-nullish? this) (javascript-throw-type "String.prototype method called on null or undefined")
-      (javascript-to-string this))))
+; A generic String.prototype method NAME (21.1.3): its receiver first made
+; to pass RequireObjectCoercible, the TypeError naming the method as V8 does
+(def %b-string-method!
+  (fn (_ name length call)
+    (javascript-method! %b-string-proto name length
+      (fn (_ this args)
+        (when (javascript-nullish? this)
+          (javascript-throw-type (Str8 append "String.prototype." name " called on null or undefined")))
+        (call this args)))))
+
+; thisStringValue (21.1.3)
 
 (def %b-string-value
   (fn (_ this)
@@ -599,46 +604,58 @@
 ; A position argument clamped into 0..LEN
 (def %b-clamp (fn (_ v len) (let ((i (javascript-to-integer v))) (if (javascript-int? i) (if (int< i 0) 0 (if (int< len i) len i)) (if (javascript-num< i 0) 0 len)))))
 
-(javascript-method! %b-string-proto "charAt" 1
+(%b-string-method! "charAt" 1
   (fn (_ this args)
-    (let ((s (%b-this-string this)) (i (javascript-to-integer (%b-arg args 0))))
+    (let ((s (javascript-to-string this)) (i (javascript-to-integer (%b-arg args 0))))
       (if (if (javascript-int? i) (if (int< i 0) #f (int< i (javascript-string-length s))) #f)
         (javascript-string-slice s i (int+ i 1)) ""))))
 
-(javascript-method! %b-string-proto "charCodeAt" 1
+(%b-string-method! "charCodeAt" 1
   (fn (_ this args)
-    (let ((s (%b-this-string this)) (i (javascript-to-integer (%b-arg args 0))))
+    (let ((s (javascript-to-string this)) (i (javascript-to-integer (%b-arg args 0))))
       (if (if (javascript-int? i) (if (int< i 0) #f (int< i (javascript-string-length s))) #f)
         (javascript-string-unit s i) javascript-nan))))
+
+; Whether NEEDLE's units are HAY's from index I, which leaves room for them
+(def %b-at?
+  (fn (_ hay needle i)
+    (List all? (fn (_ k) (int= (javascript-string-unit hay (int+ i k)) (javascript-string-unit needle k)))
+      (List range 0 (javascript-string-length needle)))))
 
 ; The first index at or past FROM where NEEDLE's units start in HAY's, nil when none
 (def %b-index-of
   (fn (_ hay needle from)
     (let ((h (javascript-string-length hay)) (n (javascript-string-length needle)))
-      (let ((at? (fn (_ i) (List all? (fn (_ k) (int= (javascript-string-unit hay (int+ i k)) (javascript-string-unit needle k))) (List range 0 n)))))
-        (let ((go (fn (self i) (if (int< (int- h n) i) () (if (at? i) i (self (int+ i 1)))))))
-          (go from))))))
+      (let ((go (fn (self i) (if (int< (int- h n) i) () (if (%b-at? hay needle i) i (self (int+ i 1)))))))
+        (go from)))))
 
-(javascript-method! %b-string-proto "indexOf" 1
+(%b-string-method! "indexOf" 1
   (fn (_ this args)
-    (let ((s (%b-this-string this)) (needle (javascript-to-string (%b-arg args 0))))
+    (let ((s (javascript-to-string this)) (needle (javascript-to-string (%b-arg args 0))))
       (let ((r (%b-index-of s needle (%b-clamp (%b-arg args 1) (javascript-string-length s)))))
         (if (null? r) -1 r)))))
 
-(javascript-method! %b-string-proto "slice" 2
+; lastIndexOf (21.1.3.9): the last start at or before the position, a NaN
+; position meaning the end
+(%b-string-method! "lastIndexOf" 1
   (fn (_ this args)
-    (let ((s (%b-this-string this)))
-      (let ((len (javascript-string-length s)))
-        (let ((rel (fn (_ v d) (if (javascript-undefined? v) d
-                                 (let ((i (javascript-to-integer v)))
-                                   (if (javascript-int? i) (if (int< i 0) (%b-max 0 (int+ len i)) (%b-min i len))
-                                     (if (javascript-num< i 0) 0 len)))))))
-          (let ((from (rel (%b-arg args 0) 0)) (to (rel (%b-arg args 1) len)))
-            (if (int< from to) (javascript-string-slice s from to) "")))))))
+    (let ((s (javascript-to-string this)) (needle (javascript-to-string (%b-arg args 0))))
+      (let ((h (javascript-string-length s)) (n (javascript-string-length needle))
+            (pos (javascript-to-number (%b-arg args 1))))
+        (let ((start (%b-min (if (javascript-nan? pos) h (%b-clamp pos h)) (int- h n))))
+          (let ((go (fn (self i) (if (int< i 0) -1 (if (%b-at? s needle i) i (self (int- i 1)))))))
+            (go start)))))))
 
-(javascript-method! %b-string-proto "substring" 2
+(%b-string-method! "slice" 2
   (fn (_ this args)
-    (let ((s (%b-this-string this)))
+    (let ((s (javascript-to-string this)))
+      (let ((len (javascript-string-length s)))
+        (let ((from (%b-relative (%b-arg args 0) len 0)) (to (%b-relative (%b-arg args 1) len len)))
+          (if (int< from to) (javascript-string-slice s from to) ""))))))
+
+(%b-string-method! "substring" 2
+  (fn (_ this args)
+    (let ((s (javascript-to-string this)))
       (let ((len (javascript-string-length s)))
         (let ((a (%b-clamp (%b-arg args 0) len))
               (b (if (javascript-undefined? (%b-arg args 1)) len (%b-clamp (%b-arg args 1) len))))
@@ -646,17 +663,17 @@
 
 (def %b-case-map
   (fn (_ name lo hi delta)
-    (javascript-method! %b-string-proto name 0
+    (%b-string-method! name 0
       (fn (_ this args)
         (javascript-string-of-units
           (List map (fn (_ u) (if (if (int< (int- lo 1) u) (int< u (int+ hi 1)) #f) (int+ u delta) u))
-            (javascript-string-units (%b-this-string this))))))))
+            (javascript-string-units (javascript-to-string this))))))))
 (%b-case-map "toUpperCase" 97 122 -32)
 (%b-case-map "toLowerCase" 65 90 32)
 
-(javascript-method! %b-string-proto "trim" 0
+(%b-string-method! "trim" 0
   (fn (_ this args)
-    (let ((us (javascript-string-units (%b-this-string this))))
+    (let ((us (javascript-string-units (javascript-to-string this))))
       (javascript-string-of-units (List reverse (List drop-while %b-blank? (List reverse (List drop-while %b-blank? us))))))))
 
 ; The method under the well-known symbol KEY of a pattern argument that is
@@ -664,15 +681,10 @@
 (def %b-pattern-method
   (fn (_ pattern key) (if (javascript-nullish? pattern) () (javascript-get-method pattern key))))
 
-; RequireObjectCoercible on a String method's receiver
-(def %b-coercible
-  (fn (_ this) (when (javascript-nullish? this) (javascript-throw-type "String.prototype method called on null or undefined"))))
-
 ; String.prototype.split (21.1.3.17): a separator with Symbol.split splits;
 ; else the pieces between the separator's occurrences, at most LIMIT of them
-(javascript-method! %b-string-proto "split" 2
+(%b-string-method! "split" 2
   (fn (_ this args)
-    (%b-coercible this)
     (let ((sep (%b-arg args 0)) (limit (%b-arg args 1)))
       (let ((splitter (%b-pattern-method sep javascript-symbol-split)))
         (if (not (null? splitter)) (javascript-call splitter sep (list this limit))
@@ -717,9 +729,8 @@
 ; String.prototype.replace (21.1.3.14): a pattern with Symbol.replace
 ; replaces; else the first occurrence of the pattern's text, by a function's
 ; answer or a replacement text
-(javascript-method! %b-string-proto "replace" 2
+(%b-string-method! "replace" 2
   (fn (_ this args)
-    (%b-coercible this)
     (let ((pattern (%b-arg args 0)) (replace-value (%b-arg args 1)))
       (let ((replacer (%b-pattern-method pattern javascript-symbol-replace)))
         (if (not (null? replacer)) (javascript-call replacer pattern (list this replace-value))
@@ -738,18 +749,111 @@
 ; the method asks it; anything else would be made a RegExp
 (List for-each
   (fn (_ e)
-    (javascript-method! %b-string-proto (first e) 1
+    (%b-string-method! (first e) 1
       (fn (_ this args)
-        (%b-coercible this)
         (let ((pattern (%b-arg args 0)))
           (let ((m (%b-pattern-method pattern (rest e))))
             (if (null? m) (javascript-throw-type (Str8 append "String.prototype." (first e) ": RegExp is not implemented yet"))
               (javascript-call m pattern (list this))))))))
   (list (pair "match" javascript-symbol-match) (pair "search" javascript-symbol-search)))
 
-(javascript-method! %b-string-proto "concat" 1
+(%b-string-method! "concat" 1
   (fn (_ this args)
-    (List fold (fn (_ acc a) (javascript-string-concat acc (javascript-to-string a))) (%b-this-string this) args)))
+    (List fold (fn (_ acc a) (javascript-string-concat acc (javascript-to-string a))) (javascript-to-string this) args)))
+
+; codePointAt (21.1.3.3): the code point at a unit, a surrogate pair read as one
+(%b-string-method! "codePointAt" 1
+  (fn (_ this args)
+    (let ((s (javascript-to-string this)) (i (javascript-to-integer (%b-arg args 0))))
+      (let ((n (javascript-string-length s)))
+        (if (if (javascript-int? i) (if (int< i 0) #f (int< i n)) #f)
+          (let ((hi (javascript-string-unit s i)))
+            (let ((lo (if (int< (int+ i 1) n) (javascript-string-unit s (int+ i 1)) 0)))
+              (if (if (int< 55295 hi) (int< hi 56320) #f)
+                (if (if (int< 56319 lo) (int< lo 57344) #f)
+                  (int+ (int+ (int* (int- hi 55296) 1024) (int- lo 56320)) 65536)
+                  hi)
+                hi)))
+          javascript-undefined)))))
+
+; The search text of startsWith, endsWith and includes (21.1.3.7): a
+; TypeError when it is a RegExp by IsRegExp (7.2.8)
+(def %b-search-string
+  (fn (_ name v)
+    (when (if (javascript-object? v)
+            (let ((m (javascript-get v javascript-symbol-match)))
+              (if (javascript-undefined? m) (eq? (javascript-class v) (lit RegExp)) (javascript-truthy? m)))
+            #f)
+      (javascript-throw-type (Str8 append "First argument to String.prototype." name " must not be a regular expression")))
+    (javascript-to-string v)))
+
+(%b-string-method! "startsWith" 1
+  (fn (_ this args)
+    (let ((s (javascript-to-string this)) (needle (%b-search-string "startsWith" (%b-arg args 0))))
+      (let ((start (%b-clamp (%b-arg args 1) (javascript-string-length s))))
+        (if (int< (javascript-string-length s) (int+ start (javascript-string-length needle))) #f
+          (%b-at? s needle start))))))
+
+(%b-string-method! "endsWith" 1
+  (fn (_ this args)
+    (let ((s (javascript-to-string this)) (needle (%b-search-string "endsWith" (%b-arg args 0))))
+      (let ((len (javascript-string-length s)))
+        (let ((end (if (javascript-undefined? (%b-arg args 1)) len (%b-clamp (%b-arg args 1) len))))
+          (let ((start (int- end (javascript-string-length needle))))
+            (if (int< start 0) #f (%b-at? s needle start))))))))
+
+(%b-string-method! "includes" 1
+  (fn (_ this args)
+    (let ((s (javascript-to-string this)) (needle (%b-search-string "includes" (%b-arg args 0))))
+      (not (null? (%b-index-of s needle (%b-clamp (%b-arg args 1) (javascript-string-length s))))))))
+
+; repeat (21.1.3.13)
+(%b-string-method! "repeat" 1
+  (fn (_ this args)
+    (let ((s (javascript-to-string this)) (n (javascript-to-integer (%b-arg args 0))))
+      (unless (if (javascript-int? n) (not (int< n 0)) #f)
+        (javascript-throw-range (Str8 append "Invalid count value: " (javascript-string->utf8 (javascript-to-string n)))))
+      (List fold (fn (_ acc i) (javascript-string-concat acc s)) "" (List range 0 n)))))
+
+; substr (B.2.3.1): LENGTH units from a start that counts back from the end
+; when negative
+(%b-string-method! "substr" 2
+  (fn (_ this args)
+    (let ((s (javascript-to-string this)))
+      (let ((len (javascript-string-length s)))
+        (let ((start (%b-relative (javascript-to-integer (%b-arg args 0)) len 0))
+              (count (if (javascript-undefined? (%b-arg args 1)) len (%b-clamp (%b-arg args 1) len))))
+          (let ((end (%b-min len (int+ start count))))
+            (if (int< start end) (javascript-string-slice s start end) "")))))))
+
+; String.fromCodePoint (21.1.2.2)
+(javascript-method! %b-string "fromCodePoint" 1
+  (fn (_ this args)
+    (javascript-string-of-units
+      (List fold
+        (fn (_ acc a)
+          (let ((n (javascript-to-number a)))
+            (unless (if (javascript-int? n) (if (int< n 0) #f (int< n 1114112)) #f)
+              (javascript-throw-range (Str8 append "Invalid code point " (javascript-string->utf8 (javascript-to-string n)))))
+            (List append acc
+              (if (int< n 65536) (list n)
+                (let ((c (int- n 65536)))
+                  (list (int+ 55296 (int>> c 10)) (int+ 56320 (int& c 1023))))))))
+        () args))))
+
+; String.raw (21.1.2.4): the raw strings of a template object with the
+; substitutions between them
+(javascript-method! %b-string "raw" 1
+  (fn (_ this args)
+    (let ((raw (javascript-to-object (javascript-get (javascript-to-object (%b-arg args 0)) (%b-key "raw")))))
+      (let ((n (%b-length raw)) (subs (if (null? args) () (rest args))))
+        (let ((go (fn (self i subs acc)
+                    (let ((acc (javascript-string-concat acc (javascript-to-string (javascript-get raw (%b-index-key i))))))
+                      (if (int< (int+ i 1) n)
+                        (self (int+ i 1) (if (null? subs) () (rest subs))
+                          (if (null? subs) acc (javascript-string-concat acc (javascript-to-string (first subs)))))
+                        acc)))))
+          (if (int< 0 n) (go 0 subs "") ""))))))
 
 ; --- Array (22.1) --------------------------------------------------------------------
 
