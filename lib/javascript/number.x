@@ -20,7 +20,7 @@
 (import x/type/list)
 (import x/type/str)
 (import x/num/float Float float? float-of float-split f-add f-sub f-mul f-div f-mod f-eq f-lt)
-(import x/core/doors int+ int- int* int/ int% int< int= int<< str-byte-len str-byte-sub io-display-to-str type-of type?)
+(import x/core/doors int+ int- int* int/ int% int< int= int& int<< int>> str-byte-len str-byte-sub io-display-to-str type-of type?)
 (import javascript/bytes javascript-byte-at)
 
 (def %js-int-t (type-of 0))
@@ -128,9 +128,10 @@
 (def %js-zeros (fn (self n) (if (int< 0 n) (Str8 append "0" (self (int- n 1))) "")))
 
 ; Float F's significant digits and the exponent n of 7.1.12.1, F being
-; 0.DIGITS x 10^n, from the platform's printing of it: (DIGITS . n).
-; F is finite, positive and not an integer the carrier holds.
-(def %js-digits
+; 0.DIGITS x 10^n, from the platform's printing of it, fifteen significant
+; digits: (DIGITS . n).  F is finite, positive and not an integer the
+; carrier holds.
+(def %js-printed-digits
   (fn (_ f)
     (let ((s (io-display-to-str f)))
       (let ((len (str-byte-len s)))
@@ -153,6 +154,36 @@
                                  (go (str-byte-len trimmed)))))
                       (pair (str-byte-sub trimmed 0 end) (int- (int+ dot ex) lead)))))))))))))
 
+; Do the digits DS at exponent N (0.DS x 10^N) read back as Float F?
+(def %js-reads-back?
+  (fn (_ ds n f)
+    (let ((k (str-byte-len ds)))
+      (f-eq f (float-of (Str8 append (str-byte-sub ds 0 1) "." (if (int< 1 k) (str-byte-sub ds 1 (int- k 1)) "0")
+                          "e" (io-display-to-str (int- n 1))))))))
+
+; The fewest digits that read back as Float F, as 7.1.12.1 asks: (DIGITS . n).
+; Where the fifteen the platform prints read back they are the fewest, for
+; fifteen-digit decimals are further apart than a normal double's neighbours;
+; past them, the exact sixteen or seventeen nearest.  A subnormal's
+; neighbours are further apart, so its digits are counted up from one.
+(def %js-digits
+  (fn (_ f)
+    (let ((printed (%js-printed-digits f))
+          (subnormal (int= 0 (first (rest (float-split (first f)))))))
+      (if (if subnormal #f (%js-reads-back? (first printed) (rest printed) f)) printed
+        (let ((go (fn (self p)
+                    (let ((d (javascript-precise-digits f p)))
+                      (let ((ds (%js-strip-zeros (first d))) (n (int+ (rest d) 1)))
+                        (if (if (int< p 17) (not (%js-reads-back? ds n f)) #f) (self (int+ p 1)) (pair ds n)))))))
+          (go (if subnormal 1 16)))))))
+
+; DS without its trailing zeros, one digit kept
+(def %js-strip-zeros
+  (fn (_ ds)
+    (let ((end (let ((go (fn (self i) (if (int< 1 i) (if (int= (javascript-byte-at ds (int- i 1)) 48) (self (int- i 1)) i) i))))
+                 (go (str-byte-len ds)))))
+      (str-byte-sub ds 0 end))))
+
 ; DIGITS (k of them) at exponent n, laid out as 7.1.12.1 steps 6 to 10 lay
 ; them out
 (def %js-layout
@@ -168,9 +199,8 @@
                 (if (int< e 0) "e-" "e+")
                 (io-display-to-str (if (int< e 0) (int- 0 e) e)))))))))
 
-; (javascript-number->string N) -- an x string.  The digits are the
-; platform's printing of the double, fifteen significant digits; 7.1.12.1
-; asks for the fewest that read back as the same double.
+; (javascript-number->string N) -- an x string: the fewest digits that read
+; back as the same double (7.1.12.1)
 (def javascript-number->string
   (fn (_ x)
     (match
@@ -239,10 +269,173 @@
             (#t (javascript-decimal-value text))))
         (javascript-decimal-value text)))))
 
+; --- the digits of Number.prototype's formats (20.1.3) -----------------------
+;
+; Each takes a positive finite Number X.  toFixed, toExponential and
+; toPrecision round X's exact value, a tie to the larger digits.  A double
+; is m x 2^e exactly, so its digits are m x 5^-e's at 10^e, or m x 2^e's:
+; worked in limbs of base 10^9 (10^4 on a 4-byte word), each multiplied by
+; a factor small enough that a limb's product and carry stay in a machine
+; int, as x/num/float prints a double.
+
+(def %js-limb-base (if %js-wide 1000000000 10000))
+(def %js-limb-digits (if %js-wide 9 4))
+(def %js-pow5-step (if %js-wide 12 6))
+(def %js-pow2-step (if %js-wide 29 14))
+
+; The limbs of N, the least significant first
+(def %js-limbs-of
+  (fn (self n) (if (int= n 0) () (pair (int% n %js-limb-base) (self (int/ n %js-limb-base))))))
+
+(def %js-limbs*s
+  (fn (_ ls s)
+    (let ((go (fn (self ls carry)
+                (if (null? ls) (%js-limbs-of carry)
+                  (let ((p (int+ (int* (first ls) s) carry)))
+                    (pair (int% p %js-limb-base) (self (rest ls) (int/ p %js-limb-base))))))))
+      (go ls 0))))
+
+(def %js-limbs+s
+  (fn (_ ls s)
+    (let ((go (fn (self ls carry)
+                (if (null? ls) (%js-limbs-of carry)
+                  (let ((p (int+ (first ls) carry)))
+                    (pair (int% p %js-limb-base) (self (rest ls) (int/ p %js-limb-base))))))))
+      (go ls s))))
+
+; LS times B^K, STEP powers of B a pass
+(def %js-limbs*pow
+  (fn (self ls b step k)
+    (if (int< k 1) ls
+      (let ((c (if (int< step k) step k)))
+        (self (%js-limbs*s ls (List fold (fn (_ acc i) (int* acc b)) 1 (List range 0 c))) b step (int- k c))))))
+
+(def %js-limbs->str
+  (fn (_ ls)
+    (let ((ms (List reverse ls)))
+      (List fold
+        (fn (_ acc l) (let ((s (io-display-to-str l))) (Str8 append acc (%js-zeros (int- %js-limb-digits (str-byte-len s))) s)))
+        (io-display-to-str (first ms)) (rest ms)))))
+
+; X's exact digits and the exponent n of X = 0.DIGITS x 10^n: (DIGITS . n),
+; X not negative, -0 written as 0
+(def %js-exact-digits
+  (fn (_ x)
+    (if (if (type? x %js-int-t) #t (f-eq x %js-zero))
+      (let ((s (io-display-to-str (if (type? x %js-int-t) x 0)))) (pair s (str-byte-len s)))
+      (let ((fields (float-split (first x))))
+        (let ((em (first (rest fields))) (fhi (first (rest (rest fields)))) (lo (first (rest (rest (rest fields))))))
+          (let ((mh (if (int= em 0) fhi (int+ fhi (int<< 1 (if %js-wide 52 20)))))
+                (e (if (int= em 0) -1074 (int- em 1075))))
+            ; on a 4-byte word the low word's thirty-two bits join sixteen at a time
+            (let ((m (if %js-wide (%js-limbs-of mh)
+                       (%js-limbs+s (%js-limbs*s (%js-limbs+s (%js-limbs*s (%js-limbs-of mh) 65536) (int& (int>> lo 16) 65535)) 65536)
+                         (int& lo 65535)))))
+              (let ((ds (%js-limbs->str (if (int< e 0) (%js-limbs*pow m 5 %js-pow5-step (int- 0 e)) (%js-limbs*pow m 2 %js-pow2-step e)))))
+                (pair ds (int+ (str-byte-len ds) (if (int< e 0) e 0)))))))))))
+
+; The decimal digits DS plus one in the last place
+(def %js-digits-inc
+  (fn (_ ds)
+    (let ((go (fn (self i)
+                (if (int< i 0) (Str8 append "1" (%js-zeros (str-byte-len ds)))
+                  (let ((b (javascript-byte-at ds i)))
+                    (if (int= b 57) (self (int- i 1))
+                      (Str8 append (str-byte-sub ds 0 i) (io-display-to-str (int- b 47))
+                        (%js-zeros (int- (int- (str-byte-len ds) i) 1)))))))))
+      (go (int- (str-byte-len ds) 1)))))
+
+; The exact digits D (DIGITS . n) kept to their first K, the rest rounding
+; them up from a half: the digits of the integer nearest 0.DIGITS x 10^K
+(def %js-round-digits
+  (fn (_ d k)
+    (let ((ds (first d)))
+      (let ((len (str-byte-len ds)) (up? (fn (_ i) (int< 52 (javascript-byte-at ds i)))))
+        (match
+          ((int< k 0) "0")
+          ((int= k 0) (if (up? 0) "1" "0"))
+          ((not (int< k len)) (Str8 append ds (%js-zeros (int- k len))))
+          (#t (let ((kept (str-byte-sub ds 0 k))) (if (up? k) (%js-digits-inc kept) kept))))))))
+
+; (javascript-rounded-digits X SHIFT) -- the integer nearest X x 10^SHIFT,
+; a half rounding up, as an x string of its digits
+(def javascript-rounded-digits
+  (fn (_ x shift)
+    (let ((d (%js-exact-digits x))) (%js-round-digits d (int+ (rest d) shift)))))
+
+; (javascript-precise-digits X P) -- the P digits of X's exact value from its
+; leading one, rounded half up, and the exponent of the first: (DIGITS . e),
+; X being D.DDD x 10^e
+(def javascript-precise-digits
+  (fn (_ x p)
+    (let ((d (%js-exact-digits x)))
+      (let ((ds (%js-round-digits d p)) (e (int- (rest d) 1)))
+        ; a rounding to 10^p is one digit more and one place up
+        (if (int< p (str-byte-len ds)) (pair (str-byte-sub ds 0 p) (int+ e 1)) (pair ds e))))))
+
+; (javascript-shortest-digits X) -- (DIGITS . e), X being D.DDD x 10^e in
+; the digits ToString writes
+(def javascript-shortest-digits
+  (fn (_ x)
+    (if (type? x %js-int-t)
+      (let ((s (io-display-to-str x)))
+        (pair (%js-strip-zeros s) (int- (str-byte-len s) 1)))
+      (let ((d (%js-digits x))) (pair (first d) (int- (rest d) 1))))))
+
+(def %js-radix-chars "0123456789abcdefghijklmnopqrstuvwxyz")
+(def %js-radix-text
+  (fn (_ ds) (List fold (fn (_ acc d) (Str8 append acc (str-byte-sub %js-radix-chars d 1))) "" ds)))
+
+; The fraction digits of FRACTION in RADIX (Floats both), as V8's
+; DoubleToRadixCString writes them: digits until what is left is below
+; DELTA, half the gap to the next double, the last rounded half to even.
+; (DIGITS . CARRY), CARRY 1 when the rounding reached the integer part.
+(def %js-radix-fraction
+  (fn (_ fraction delta radix)
+    (let ((half (f-div (float-of 1) (float-of 2))) (one (float-of 1)) (r (int- (javascript-canon radix) 1)))
+      ; the carry of a rounding up: the last digits that were RADIX - 1 go
+      (let ((up (fn (self acc)
+                  (if (null? acc) (pair () 1)
+                    (if (int< (first acc) r) (pair (List reverse (pair (int+ (first acc) 1) (rest acc))) 0)
+                      (self (rest acc)))))))
+        (let ((go (fn (self fraction delta acc)
+                    (let ((f (f-mul fraction radix)) (dl (f-mul delta radix)))
+                      (let ((digit (javascript-canon (Float trunc f))))
+                        (let ((left (f-sub f (float-of digit))) (acc (pair digit acc)))
+                          (match
+                            ((if (if (f-lt half left) #t (if (f-eq left half) (int= (int% digit 2) 1) #f))
+                               (f-lt one (f-add left dl)) #f)
+                              (up acc))
+                            ((not (f-lt left dl)) (self left dl acc))
+                            (#t (pair (List reverse acc) 0)))))))))
+          (if (f-lt fraction delta) (pair () 0) (go fraction delta ())))))))
+
+; (javascript-radix-string X RADIX) -- X in RADIX, 2 to 36, as V8 writes it:
+; the integer part's digits past a double's precision written as zeros
+(def javascript-radix-string
+  (fn (_ x radix)
+    (let ((v (%js-float x)) (r (float-of radix)))
+      (let ((em (first (rest (float-split (first v)))))
+            (two (float-of 2)))
+        (let ((delta (if (int< em 2) (Float pow two (float-of -1074)) (Float pow two (float-of (int- em 1076)))))
+              (integer (Float floor v)))
+          (let ((fr (%js-radix-fraction (f-sub v integer) delta r))
+                (limit (Float pow two (float-of 53))))
+            (let ((integer (f-add integer (float-of (rest fr)))))
+              (let ((zeros (fn (self i n) (if (f-lt (f-div i r) limit) (pair i n) (self (f-div i r) (int+ n 1))))))
+                (let ((z (zeros integer 0)))
+                  (let ((digits (fn (self i acc)
+                                  (let ((m (f-mod i r)))
+                                    (let ((acc (pair (javascript-canon m) acc)) (i (f-div (f-sub i m) r)))
+                                      (if (f-lt (float-of 0) i) (self i acc) acc))))))
+                    (Str8 append (%js-radix-text (digits (first z) ())) (%js-zeros (rest z))
+                      (if (null? (first fr)) "" (Str8 append "." (%js-radix-text (first fr)))))))))))))))
+
 (provide javascript/number
   javascript-int? javascript-float? javascript-number? javascript-canon
   javascript-nan javascript-infinity javascript-minus-infinity javascript-minus-zero
   javascript-nan? javascript-minus-zero? javascript-finite?
   javascript-add javascript-sub javascript-mul javascript-div javascript-mod javascript-negate
   javascript-num< javascript-num= javascript-number->string
-  javascript-decimal-value javascript-literal-value)
+  javascript-decimal-value javascript-literal-value
+  javascript-rounded-digits javascript-precise-digits javascript-shortest-digits javascript-radix-string)
