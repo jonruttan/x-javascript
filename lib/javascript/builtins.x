@@ -15,7 +15,7 @@
 (import x/type/list)
 (import x/type/str)
 (import x/type/vector)
-(import x/num/float Float float-of f-add f-sub f-div f-eq f-lt)
+(import x/num/float Float float-of f-add f-sub f-mul f-div f-eq f-lt)
 (import x/core/doors int+ int- int* int< int= int& int>> str->sym)
 (import javascript/string
   javascript-string? javascript-string-of-units javascript-string-of-utf8 javascript-string-units javascript-string-length
@@ -23,7 +23,8 @@
 (import javascript/number
   javascript-int? javascript-number? javascript-canon javascript-nan javascript-nan? javascript-infinity
   javascript-minus-infinity javascript-minus-zero javascript-finite? javascript-minus-zero? javascript-add javascript-mul
-  javascript-negate javascript-number->string javascript-num<)
+  javascript-negate javascript-number->string javascript-num<
+  javascript-rounded-digits javascript-precise-digits javascript-shortest-digits javascript-radix-string)
 (import javascript/object
   javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object? javascript-symbol-to-string-tag
   javascript-symbol? javascript-symbol-has-instance javascript-symbol-is-concat-spreadable javascript-symbol-match
@@ -470,20 +471,108 @@
         (javascript-internal-set! o (if (null? args) 0 (javascript-to-number (first args))))
         o))))
 
+; thisNumberValue (20.1.3) for the method NAME
 (def %b-this-number
-  (fn (_ this)
+  (fn (_ name this)
     (match
       ((javascript-number? this) this)
       ((if (javascript-object? this) (eq? (javascript-class this) (lit Number)) #f) (javascript-internal this))
-      (#t (javascript-throw-type "Number.prototype method called on incompatible receiver")))))
+      (#t (javascript-throw-type (Str8 append "Number.prototype." name " requires that 'this' be a Number"))))))
 
-(javascript-method! %b-number-proto "valueOf" 0 (fn (_ this args) (%b-this-number this)))
+(javascript-method! %b-number-proto "valueOf" 0 (fn (_ this args) (%b-this-number "valueOf" this)))
+
+; A format method's digit count: an integer from LO to 100, V8's bound, or
+; the RangeError that names the method as V8 does
+(def %b-digit-count
+  (fn (_ v lo text)
+    (let ((f (javascript-to-integer v)))
+      (unless (if (javascript-int? f) (if (int< f lo) #f (int< f 101)) #f)
+        (javascript-throw-range (Str8 append text " must be between " (Str8 str lo) " and 100")))
+      f)))
+
+; A format of a finite X: FORMAT of its magnitude, a minus sign before it
+; when X is negative
+(def %b-signed
+  (fn (_ x format)
+    (if (javascript-num< x 0) (Str8 append "-" (format (javascript-negate x))) (format x))))
+
+(def %b-infinite-text (fn (_ x) (if (javascript-num< x 0) "-Infinity" "Infinity")))
+
+; The digits DS with a point before the last F of them
+(def %b-point
+  (fn (_ ds f)
+    (if (int= f 0) ds
+      (let ((ds (if (int< f (Str8 length ds)) ds (Str8 append (%b-zeros (int- (int+ f 1) (Str8 length ds))) ds))))
+        (let ((k (Str8 length ds)))
+          (Str8 append (Str8 sub 0 (int- k f) ds) "." (Str8 sub (int- k f) f ds)))))))
+
+(def %b-zeros (fn (_ n) (Str8 repeat n "0")))
+
+; D.DDDe+N, the digits DS and the exponent E as toExponential writes them
+(def %b-exponential
+  (fn (_ ds e)
+    (Str8 append (Str8 sub 0 1 ds)
+      (if (int< 1 (Str8 length ds)) (Str8 append "." (Str8 sub 1 (int- (Str8 length ds) 1) ds)) "")
+      (if (int< e 0) "e-" "e+") (Str8 str (if (int< e 0) (int- 0 e) e)))))
+
+; toFixed (20.1.3.3): at 10^21 and past it, ToString
+(def %b-fixed-limit (Float pow (float-of 10) (float-of 21)))
+(javascript-method! %b-number-proto "toFixed" 1
+  (fn (_ this args)
+    (let ((x (%b-this-number "toFixed" this)))
+      (let ((f (%b-digit-count (%b-arg args 0) 0 "toFixed() digits argument")))
+        (match
+          ((javascript-nan? x) "NaN")
+          ((not (javascript-num< (if (javascript-num< x 0) (javascript-negate x) x) %b-fixed-limit)) (javascript-number->string x))
+          (#t (%b-signed x (fn (_ x) (%b-point (javascript-rounded-digits x f) f)))))))))
+
+; toExponential (20.1.3.2)
+(javascript-method! %b-number-proto "toExponential" 1
+  (fn (_ this args)
+    (let ((x (%b-this-number "toExponential" this)) (fd (%b-arg args 0)))
+      (let ((f (javascript-to-integer fd)))
+        (match
+          ((javascript-nan? x) "NaN")
+          ((not (javascript-finite? x)) (%b-infinite-text x))
+          (#t (let ((f (%b-digit-count f 0 "toExponential() argument")))
+                (%b-signed x
+                  (fn (_ x)
+                    (let ((d (match
+                               ((javascript-strict-equal? x 0) (pair (%b-zeros (int+ f 1)) 0))
+                               ((javascript-undefined? fd) (javascript-shortest-digits x))
+                               (#t (javascript-precise-digits x (int+ f 1))))))
+                      (%b-exponential (first d) (rest d))))))))))))
+
+; toPrecision (20.1.3.5): exponential when the exponent is below -6 or not
+; below the precision
+(javascript-method! %b-number-proto "toPrecision" 1
+  (fn (_ this args)
+    (let ((x (%b-this-number "toPrecision" this)) (pv (%b-arg args 0)))
+      (if (javascript-undefined? pv) (javascript-number->string x)
+        (let ((p (javascript-to-integer pv)))
+          (match
+            ((javascript-nan? x) "NaN")
+            ((not (javascript-finite? x)) (%b-infinite-text x))
+            (#t (let ((p (%b-digit-count p 1 "toPrecision() argument")))
+                  (%b-signed x
+                    (fn (_ x)
+                      (let ((d (if (javascript-strict-equal? x 0) (pair (%b-zeros p) 0) (javascript-precise-digits x p))))
+                        (let ((ds (first d)) (e (rest d)))
+                          (match
+                            ((if (int< e -6) #t (not (int< e p))) (%b-exponential ds e))
+                            ((int< e 0) (Str8 append "0." (%b-zeros (int- -1 e)) ds))
+                            (#t (%b-point ds (int- (int- p 1) e))))))))))))))))
+
+; toString (20.1.3.6): RADIX from 2 to 36, 10 when undefined
 (javascript-method! %b-number-proto "toString" 1
   (fn (_ this args)
-    (let ((n (%b-this-number this)) (r (%b-arg args 0)))
-      (if (if (javascript-undefined? r) #t (javascript-strict-equal? (javascript-to-integer r) 10))
-        (javascript-number->string n)
-        (javascript-throw-range "toString() radix other than 10 is not implemented yet")))))
+    (let ((x (%b-this-number "toString" this)) (rv (%b-arg args 0)))
+      (let ((r (if (javascript-undefined? rv) 10 (javascript-to-integer rv))))
+        (unless (if (javascript-int? r) (if (int< r 2) #f (int< r 37)) #f)
+          (javascript-throw-range "toString() radix argument must be between 2 and 36"))
+        (if (if (int= r 10) #t (not (javascript-finite? x))) (javascript-number->string x)
+          (if (javascript-strict-equal? x 0) "0"
+            (%b-signed x (fn (_ x) (javascript-radix-string x r)))))))))
 
 (javascript-define! %b-number (%b-key "NaN") javascript-nan 0)
 (javascript-define! %b-number (%b-key "POSITIVE_INFINITY") javascript-infinity 0)
@@ -495,11 +584,28 @@
 (javascript-method! %b-number "isNaN" 1 (fn (_ this args) (javascript-nan? (%b-arg args 0))))
 (javascript-method! %b-number "isFinite" 1
   (fn (_ this args) (let ((v (%b-arg args 0))) (if (javascript-number? v) (javascript-finite? v) #f))))
-(javascript-method! %b-number "isInteger" 1
+(def %b-integer?
+  (fn (_ v)
+    (if (javascript-int? v) #t
+      (if (javascript-number? v) (if (javascript-finite? v) (f-eq v (Float trunc v)) #f) #f))))
+(javascript-method! %b-number "isInteger" 1 (fn (_ this args) (%b-integer? (%b-arg args 0))))
+(javascript-method! %b-number "isSafeInteger" 1
   (fn (_ this args)
     (let ((v (%b-arg args 0)))
-      (if (javascript-int? v) #t
-        (if (javascript-number? v) (if (javascript-finite? v) (f-eq v (Float trunc v)) #f) #f)))))
+      (if (%b-integer? v) (not (javascript-num< %b-safe-max (if (javascript-num< v 0) (javascript-negate v) v))) #f))))
+
+; EPSILON (20.1.2.1), MAX_VALUE (20.1.2.6) and MIN_VALUE (20.1.2.9): 2^-52,
+; (2 - 2^-52) x 2^1023 and 2^-1074
+(def %b-two-to (fn (_ n) (Float pow (float-of 2) (float-of n))))
+(javascript-define! %b-number (%b-key "EPSILON") (%b-two-to -52) 0)
+(javascript-define! %b-number (%b-key "MAX_VALUE") (f-mul (f-sub (float-of 2) (%b-two-to -52)) (%b-two-to 1023)) 0)
+(javascript-define! %b-number (%b-key "MIN_VALUE") (%b-two-to -1074) 0)
+
+; Number.parseInt and Number.parseFloat (20.1.2.12, .13) are the global ones
+(List for-each
+  (fn (_ name)
+    (javascript-define! %b-number (%b-key name) (javascript-get javascript-global-object (%b-key name)) javascript-flags-method))
+  (list "parseInt" "parseFloat"))
 
 ; --- Math (20.2) ---------------------------------------------------------------------
 
