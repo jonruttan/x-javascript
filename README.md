@@ -75,8 +75,9 @@ Of ES2015 so far:
   String object's units as its own index properties, `Function.prototype` (`call`,
   `apply`, `bind`), `Boolean`, `Number` with every ES2015 function and
   constant (`toFixed`, `toExponential` and `toPrecision` rounding the
-  double's exact value, `toString` with a radix as V8 writes it), `Math`,
-  `String` with every
+  double's exact value, `toString` with a radix as V8 writes it), `Math`
+  with every ES2015 function and constant (`fround`, `hypot`, `imul`,
+  `clz32`, `cbrt`, the hyperbolics among them), `String` with every
   ES2015 method but `normalize` and `localeCompare` (`fromCodePoint`, `raw`,
   `codePointAt`, `startsWith`, `endsWith`, `includes`, `repeat`,
   `lastIndexOf`, and Annex B's `substr`), `Array` with every ES2015 method (`from` and `of`
