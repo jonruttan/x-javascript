@@ -15,8 +15,8 @@
 (import x/type/list)
 (import x/type/str)
 (import x/type/vector)
-(import x/num/float Float float-of f-add f-sub f-mul f-div f-eq f-lt)
-(import x/core/doors int+ int- int* int< int= int& int>> str->sym)
+(import x/num/float Float float-of float-split libm-fn f-add f-sub f-mul f-div f-eq f-lt)
+(import x/core/doors int+ int- int* int< int= int& int<< int>> str->sym)
 (import javascript/string
   javascript-string? javascript-string-of-units javascript-string-of-utf8 javascript-string-units javascript-string-length
   javascript-string-unit javascript-string-slice javascript-string-concat javascript-string<? javascript-string->utf8)
@@ -614,6 +614,12 @@
 (javascript-define! %b-math javascript-symbol-to-string-tag "Math" 4)
 (javascript-define! %b-math (%b-key "PI") (Float pi) 0)
 (javascript-define! %b-math (%b-key "E") (Float e) 0)
+; the other value properties (20.2.1), each the double nearest its constant
+(List for-each
+  (fn (_ entry) (javascript-define! %b-math (%b-key (first entry)) (float-of (rest entry)) 0))
+  (list (pair "LN10" "2.302585092994046") (pair "LN2" "0.6931471805599453")
+        (pair "LOG10E" "0.4342944819032518") (pair "LOG2E" "1.4426950408889634")
+        (pair "SQRT1_2" "0.7071067811865476") (pair "SQRT2" "1.4142135623730951")))
 
 (def %b-math-float
   (fn (_ name f)
@@ -630,6 +636,108 @@
 (%b-math-float "cos" (fn (_ x) (Float cos x)))
 (%b-math-float "exp" (fn (_ x) (Float exp x)))
 (%b-math-float "log" (fn (_ x) (Float log x)))
+(%b-math-float "tan" (fn (_ x) (Float tan x)))
+(%b-math-float "asin" (fn (_ x) (Float asin x)))
+(%b-math-float "acos" (fn (_ x) (Float acos x)))
+(%b-math-float "atan" (fn (_ x) (Float atan x)))
+(%b-math-float "log2" (fn (_ x) (Float log2 x)))
+(%b-math-float "log10" (fn (_ x) (Float log10 x)))
+
+; A function of libm that x/num/float binds none of, through its libm-fn
+; door.  The stub is made at the first call: one made at load is a cost to
+; every program, and few call these.
+(def %b-libm
+  (fn (_ name)
+    (let ((made ()))
+      (fn (_ x)
+        (when (null? made) (set! made (libm-fn (lit %b-libm-stub) "d->d" name)))
+        (made x)))))
+
+(List for-each
+  (fn (_ name) (%b-math-float name (%b-libm name)))
+  (list "cbrt" "log1p" "expm1" "sinh" "cosh" "tanh" "asinh" "acosh" "atanh"))
+
+(def %b-float (fn (_ n) (if (javascript-int? n) (float-of n) n)))
+
+(javascript-method! %b-math "atan2" 2
+  (fn (_ this args)
+    (let ((y (javascript-to-number (%b-arg args 0))) (x (javascript-to-number (%b-arg args 1))))
+      (javascript-canon (Float atan2 (%b-float y) (%b-float x))))))
+
+; Math.sign (20.2.2.29): NaN and either zero are themselves
+(javascript-method! %b-math "sign" 1
+  (fn (_ this args)
+    (let ((n (javascript-to-number (%b-arg args 0))))
+      (match
+        ((javascript-int? n) (if (int< n 0) -1 (if (int= n 0) 0 1)))
+        ((javascript-nan? n) n)
+        ((f-eq n (float-of 0)) n)
+        (#t (if (f-lt n (float-of 0)) -1 1))))))
+
+; Math.hypot (20.2.2.18): an infinity among the arguments wins over a NaN.
+; The sum is V8's: each argument over the largest, squared and added with
+; Kahan's compensation, so the result is the same double on every libm.
+(javascript-method! %b-math "hypot" 2
+  (fn (_ this args)
+    (let ((ns (List map (fn (_ a) (Float abs (%b-float (javascript-to-number a)))) args)))
+      (match
+        ((List any? (fn (_ n) (f-eq n javascript-infinity)) ns) javascript-infinity)
+        ((List any? javascript-nan? ns) javascript-nan)
+        (#t
+          (let ((largest (List fold (fn (_ acc n) (if (f-lt acc n) n acc)) (float-of 0) ns)))
+            (if (f-eq largest (float-of 0)) 0
+              (javascript-canon
+                (f-mul largest
+                  (Float sqrt
+                    (first
+                      (List fold
+                        (fn (_ acc n)
+                          (let ((summand (f-sub (f-mul (f-div n largest) (f-div n largest)) (rest acc))))
+                            (let ((sum (f-add (first acc) summand)))
+                              (pair sum (f-sub (f-sub sum (first acc)) summand)))))
+                        (pair (float-of 0) (float-of 0)) ns)))))))))))))
+
+; Math.fround (20.2.2.17): the nearest single, as a double.  A single's
+; grain at binary exponent e is 2^(e-23), and 2^-149 below the normal
+; range; adding 2^(grain+52) puts the sum where a double's own grain is
+; that one, so the add rounds, ties to even, and the subtract is exact.
+(javascript-method! %b-math "fround" 1
+  (fn (_ this args)
+    (let ((n (javascript-to-number (%b-arg args 0))))
+      (if (if (javascript-nan? n) #t (not (javascript-finite? n))) n
+        (let ((f (%b-float n)))
+          (if (f-eq f (float-of 0)) n
+            (let ((e (int- (first (rest (float-split (first f)))) 1023)) (negative (f-lt f (float-of 0))))
+              (let ((r (if (int< 127 e) javascript-infinity
+                         (let ((c (%b-two-to (int+ 52 (if (int< e -126) -149 (int- e 23))))))
+                           (f-sub (f-add (Float abs f) c) c)))))
+                (let ((r (if (f-lt r (%b-two-to 128)) r javascript-infinity)))
+                  (javascript-canon (if negative (f-mul r (float-of -1)) r)))))))))))
+
+; Math.clz32 (20.2.2.11)
+(javascript-method! %b-math "clz32" 1
+  (fn (_ this args)
+    ((fn (self u zeros) (if (int= u 0) zeros (self (int>> u 1) (int- zeros 1))))
+     (javascript-to-uint32 (%b-arg args 0)) 32)))
+
+; Math.imul (20.2.2.19): the product's low 32 bits, by halves so that no
+; partial product passes 2^48
+(javascript-method! %b-math "imul" 2
+  (fn (_ this args)
+    (let ((a (javascript-to-uint32 (%b-arg args 0))) (b (javascript-to-uint32 (%b-arg args 1))))
+      (let ((al (int& a 65535)) (ah (int>> a 16)) (bl (int& b 65535)) (bh (int>> b 16)))
+        (javascript-to-int32
+          (int+ (int* al bl) (int<< (int& (int+ (int* ah bl) (int* al bh)) 65535) 16)))))))
+
+; Math.random (20.2.2.27): x/num/random's software generator, seeded once
+; from the kernel's
+(def %b-random
+  (let ((source ()))
+    (fn (_)
+      (import x/num/random)
+      (when (null? source) (set! source (Random sw (int+ 1 ((Random hw) int 2147483646)))))
+      (source float))))
+(javascript-method! %b-math "random" 0 (fn (_ this args) (javascript-canon (%b-random))))
 
 (javascript-method! %b-math "abs" 1
   (fn (_ this args)
