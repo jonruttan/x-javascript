@@ -33,8 +33,8 @@
 (import x/type/err)
 (import x/core/doors int+ int- int< int= str->sym)
 (import x/sys/collect collect-tick!)
-(import javascript/string javascript-string-of-utf8 javascript-string-concat)
-(import javascript/number javascript-int?)
+(import javascript/string javascript-string-of-utf8 javascript-string-concat javascript-string->utf8)
+(import javascript/number javascript-int? javascript-number->string)
 (import javascript/object
   javascript-undefined javascript-null javascript-key-of-string javascript-key->string javascript-throw javascript-throw-type javascript-throw-reference
   javascript-symbol? javascript-symbol-description)
@@ -47,7 +47,7 @@
   javascript-bit-and javascript-bit-or javascript-bit-xor javascript-bit-not javascript-shl javascript-sar javascript-shr
   javascript-less? javascript-greater? javascript-less-equal? javascript-greater-equal?
   javascript-error-value)
-(import javascript/object javascript-call javascript-construct javascript-constructor? javascript-object? javascript-proto javascript-define! javascript-object-get)
+(import javascript/object javascript-call javascript-call-named javascript-construct javascript-constructor? javascript-object? javascript-proto javascript-define! javascript-object-get)
 (import javascript/number javascript-add javascript-sub)
 (import javascript/realm
   javascript-global-object javascript-object-new javascript-make-function javascript-hole javascript-array-of
@@ -418,15 +418,15 @@
     (match
       ((%c-super? callee) (%c-super-call c args))
       ((if (if (eq? (first callee) (lit dot)) #t (eq? (first callee) (lit index))) (%c-super? (first (rest callee))) #f)
-        (list javascript-call (%c-super-get c callee) (%c-this c) (%c-args c args)))
+        (list javascript-call-named (%c-super-get c callee) (%c-this c) (%c-args c args) (%c-callee-text callee)))
       ((eq? (first callee) (lit dot))
         (list (lit let) (list (list (lit %js-o) (%c-expr c (first (rest callee)))))
-          (list javascript-call (list javascript-get (lit %js-o) (%c-lit (%c-key (first (rest (rest callee))))))
-            (lit %js-o) (%c-args c args))))
+          (list javascript-call-named (list javascript-get (lit %js-o) (%c-lit (%c-key (first (rest (rest callee))))))
+            (lit %js-o) (%c-args c args) (%c-callee-text callee))))
       ((eq? (first callee) (lit index))
         (list (lit let) (list (list (lit %js-o) (%c-expr c (first (rest callee)))))
-          (list javascript-call (list javascript-get (lit %js-o) (list javascript-to-property-key (%c-expr c (first (rest (rest callee))))))
-            (lit %js-o) (%c-args c args))))
+          (list javascript-call-named (list javascript-get (lit %js-o) (list javascript-to-property-key (%c-expr c (first (rest (rest callee))))))
+            (lit %js-o) (%c-args c args) (%c-callee-text callee))))
       ((eq? (first callee) (lit paren)) (%c-call-plain c (first (rest callee)) args))
       (#t (%c-call-plain c callee args)))))
 
@@ -434,7 +434,7 @@
   (fn (_ c callee args)
     (if (List includes? (first callee) (list (lit dot) (lit index)))
       (%c-call c callee args)
-      (list javascript-call (%c-expr c callee) %c-undefined (%c-args c args)))))
+      (list javascript-call-named (%c-expr c callee) %c-undefined (%c-args c args) (%c-callee-text callee)))))
 
 (def %c-unary
   (fn (_ c op e)
@@ -544,13 +544,28 @@
 
 ; The source text V8 quotes for a callee in a TypeError: a name or a
 ; property chain of names, (intermediate value) for anything else
+; A callee as V8 prints it in "X is not a function": names, members,
+; literals and a call's "(...)" as written, anything else an intermediate
+; value.  A generator's temporary carries the text of what it holds.
 (def %c-callee-text
   (fn (self e)
-    (match
-      ((eq? (first e) (lit id)) (first (rest e)))
-      ((eq? (first e) (lit this)) "this")
-      ((eq? (first e) (lit dot)) (Str8 append (self (first (rest e))) "." (first (rest (rest e)))))
-      (#t "(intermediate value)"))))
+    (let ((kind (first e)))
+      (match
+        ((eq? kind (lit id)) (first (rest e)))
+        ((eq? kind (lit this)) "this")
+        ((eq? kind (lit null)) "null")
+        ((eq? kind (lit paren)) (self (first (rest e))))
+        ((eq? kind (lit num)) (javascript-string->utf8 (javascript-number->string (first (rest e)))))
+        ((eq? kind (lit str)) (Str8 append "\"" (javascript-string->utf8 (first (rest e))) "\""))
+        ((eq? kind (lit call)) (Str8 append (self (first (rest e))) "(...)"))
+        ((eq? kind (lit dot)) (Str8 append (self (first (rest e))) "." (first (rest (rest e)))))
+        ((eq? kind (lit index))
+          (let ((key (first (rest (rest e)))))
+            (if (eq? (first key) (lit str))
+              (Str8 append (self (first (rest e))) "." (javascript-string->utf8 (first (rest key))))
+              (Str8 append (self (first (rest e))) "[" (self key) "]"))))
+        ((if (eq? kind (lit %tmp)) (not (null? (rest (rest e)))) #f) (first (rest (rest e))))
+        (#t "(intermediate value)")))))
 
 ; new F(ARGS) (12.3.3.1): F, quoted as TEXT, must be a constructor
 (def js-construct
@@ -1194,9 +1209,15 @@
             (let ((f (%g-sym "f")))
               (list (lit let) (list (list f (%c-expr c m)))
                 (%g-values c args #f
-                  (fn (_ as) (list kv (list javascript-call f (%c-expr c (%g-ref m 1)) (%c-args c as))))))))))
+                  (fn (_ as)
+                    (list kv (list javascript-call-named f (%c-expr c (%g-ref m 1)) (%c-args c as) (%c-callee-text callee))))))))))
       (#t (%g-values c (pair callee args) #f
-            (fn (_ vs) (list kv (%c-expr c (list (lit call) (first vs) (rest vs))))))))))
+            (fn (_ vs)
+              ; the callee's temporary carries its text, when it is one
+              (let ((f (if (eq? (first (first vs)) (lit %tmp))
+                         (list (lit %tmp) (first (rest (first vs))) (%c-callee-text callee))
+                         (first vs))))
+                (list kv (%c-expr c (list (lit call) f (rest vs)))))))))))
 
 ; An object literal: its computed keys and its values evaluated in order
 (def %g-object

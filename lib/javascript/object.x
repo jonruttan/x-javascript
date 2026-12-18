@@ -267,6 +267,15 @@
       ((javascript-call-slot f) this args)
       (javascript-throw-type "is not a function"))))
 
+; The same for a call written in source: TEXT, the callee as written, names
+; what is no function (12.3.4.3)
+(def javascript-call-named
+  (fn (_ f this args text)
+    (collect-tick!)
+    (if (javascript-callable? f)
+      ((javascript-call-slot f) this args)
+      (javascript-throw-type (Str8 append text " is not a function")))))
+
 ; (javascript-construct F ARGS NEW-TARGET) -- [[Construct]] (7.3.13)
 (def javascript-construct
   (fn (_ f args nt)
@@ -353,5 +362,5 @@
   javascript-prop-flags javascript-prop-flags-set! javascript-prop-writable? javascript-prop-enumerable? javascript-prop-configurable?
   javascript-own javascript-define! javascript-define-accessor! javascript-own-keys
   javascript-array-length javascript-array-set-length!
-  javascript-call javascript-construct
+  javascript-call javascript-call-named javascript-construct
   javascript-object-get javascript-object-set! javascript-object-has? javascript-object-delete!)
