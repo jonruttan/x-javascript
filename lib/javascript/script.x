@@ -25,6 +25,7 @@
 (import javascript/iterators)
 (import javascript/generator)
 (import javascript/collections)
+(import javascript/reflect)
 (import javascript/promise javascript-run-jobs)
 (import javascript/json)
 (import javascript/console javascript-inspect)

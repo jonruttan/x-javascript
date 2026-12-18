@@ -84,13 +84,14 @@ Of ES2015 so far:
   `lastIndexOf`, and Annex B's `substr`), `Array` with every ES2015 method (`from` and `of`
   constructing through a subclass, `splice`, `find`, `findIndex`, `fill`,
   `copyWithin`, `lastIndexOf`, `reduceRight` among them), the `Error`
-  constructors, `parseInt`, `parseFloat`, `isNaN`, `isFinite`.
+  constructors, `Reflect` with every ES2015 function but the withdrawn
+  `enumerate`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`.
 - **console.** `log`, `info`, `debug`, `error` and `warn`, formatting as
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
 Not yet: `WeakMap`, `WeakSet`, `Promise.prototype.finally` and the
-later combinators, timers, `Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
+later combinators, timers, `Proxy`, typed arrays, `RegExp` (so `match` and `search` of a
 pattern without the symbol), modules, `with`; the
 Unicode and locale tables behind `normalize`, `localeCompare`, case
 mapping past ASCII and a Number's `toLocaleString`.
@@ -122,6 +123,7 @@ Where it differs from node:
       iterators.x  Symbol and the built-in iterators
       generator.x  generator functions, objects and their driver
       collections.x  Map and Set and their iterators
+      reflect.x    the Reflect object
       promise.x    Promise and the job queue
       json.x       JSON.parse and JSON.stringify
       console.x    console, util.format and util.inspect
