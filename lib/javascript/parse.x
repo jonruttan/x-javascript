@@ -9,7 +9,7 @@
 ; Recursive descent over the token vector, the grammar of ECMA-262 6th
 ; edition, clauses 12 to 15.  The tree is lists, each headed by its kind:
 ;
-;   expressions  (num V) (str S) (template COOKED EXPRS) (regex BODY FLAGS)
+;   expressions  (num V) (str S) (template COOKED EXPRS RAW) (regex BODY FLAGS)
 ;                (id NAME) (this) (null) (true) (false) (array ELEMS)
 ;                (object PROPS) (function FN) (unary OP E) (update OP PREFIX? E)
 ;                (binary OP A B) (logical OP A B) (cond T A B) (assign OP T V)
@@ -264,6 +264,19 @@
 (def %p-function-body ())
 (def javascript-parse-expression ())
 
+; A template piece's raw String (11.8.6.1): TEXT from START to END as
+; written, but a CR LF or a lone CR is a LF
+(def %js-template-raw
+  (fn (_ text start end)
+    (let ((go (fn (self i from acc)
+                (match
+                  ((not (int< i end)) (Str8 append acc (str-byte-sub text from (int- i from))))
+                  ((int= (javascript-byte-at text i) 13)
+                    (let ((next (if (if (int< (int+ i 1) end) (int= (javascript-byte-at text (int+ i 1)) 10) #f) (int+ i 2) (int+ i 1))))
+                      (self next next (Str8 append acc (str-byte-sub text from (int- i from)) "\n"))))
+                  (#t (self (int+ i 1) from acc))))))
+      (javascript-string-of-utf8 (go start start "")))))
+
 (def %p-template
   (fn (_ p t)
     (let ((text (%t-text t)))
@@ -271,7 +284,8 @@
         (list (lit template)
           (List map (fn (_ se) (javascript-cook text (first se) (rest se))) (first split))
           ; a substitution is parsed where the template stands: in a generator, yield is one
-          (List map (fn (_ src) (%p-parse-inner src (%p-strict? p) (%p-flags p))) (rest split)))))))
+          (List map (fn (_ src) (%p-parse-inner src (%p-strict? p) (%p-flags p))) (rest split))
+          (List map (fn (_ se) (%js-template-raw text (first se) (rest se))) (first split)))))))
 
 ; A regular expression where an expression starts: the text from the / is
 ; read again by the literal's own rule, and the tokens after it lexed anew
