@@ -33,7 +33,7 @@
   javascript-throw-type javascript-throw-reference
   javascript-key-of-string javascript-key->string javascript-array-index
   javascript-own javascript-define! javascript-define-accessor! javascript-own-keys javascript-data? javascript-prop-value
-  javascript-prop-enumerable? javascript-prop-writable? javascript-flags-all
+  javascript-prop-enumerable? javascript-prop-writable? javascript-flags-all javascript-prevent-extensions!
   javascript-call javascript-construct javascript-object-get javascript-object-set! javascript-object-has? javascript-object-delete!)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-object javascript-to-property-key javascript-truthy?)
 
@@ -343,6 +343,25 @@
                     (javascript-string-concat (javascript-string-concat acc (first ps)) (javascript-to-string (first vs))))))))
       (go pieces values ""))))
 
+; A tagged template's template object (12.2.9.3): the frozen Array of its
+; cooked Strings, the frozen Array of its raw ones its own raw property
+(def javascript-template-object
+  (fn (_ cooked raw)
+    (let ((frozen
+            (fn (_ values)
+              (let ((a (javascript-object-make (lit Array) javascript-array-prototype)))
+                (let ((go (fn (self vs i)
+                            (if (null? vs) (javascript-define! a %js-key-length i 0)
+                              (do (javascript-define! a (str->sym (Str8 str i)) (first vs) 2)
+                                  (self (rest vs) (int+ i 1)))))))
+                  (go values 0))
+                a))))
+      (let ((strings (frozen cooked)) (raws (frozen raw)))
+        (javascript-define! strings (javascript-key-of-string "raw") raws 0)
+        (javascript-prevent-extensions! raws)
+        (javascript-prevent-extensions! strings)
+        strings))))
+
 (provide javascript/realm
   javascript-flags-method javascript-object-prototype javascript-function-prototype javascript-global-object
   javascript-object-new javascript-native javascript-method! javascript-make-function
@@ -351,4 +370,4 @@
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical!
   javascript-global-initialize!
   javascript-make-class javascript-class-constructor? javascript-class-accessor!
-  javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template)
+  javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template javascript-template-object)

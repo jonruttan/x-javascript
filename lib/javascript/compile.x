@@ -53,7 +53,7 @@
   javascript-global-object javascript-object-new javascript-make-function javascript-hole javascript-array-of
   javascript-arguments-of javascript-tdz javascript-tdz-check javascript-global-get javascript-global-typeof-value javascript-global-put!
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical! javascript-global-initialize!
-  javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template
+  javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template javascript-template-object
   javascript-make-class javascript-class-accessor! javascript-flags-method)
 (import javascript/iterate
   javascript-get-iterator javascript-iterator-step javascript-iterator-close javascript-iterable-list javascript-iterable-take)
@@ -402,6 +402,17 @@
           (fn (_ old) (list (rest (List find (fn (_ p) (str=? (first p) bop)) %c-binary-ops)) old (%c-expr c value)))
           #f)))))
 
+; A tagged template (12.3.7) as the call it is: the tag applied to the
+; site's template object and the substitutions.  The object is made here,
+; once for the site, and every evaluation passes the same one.
+(def %c-tagged-call
+  (fn (_ e)
+    (let ((template (first (rest (rest e)))))
+      (list (lit call) (first (rest e))
+        (pair (list (lit %tmp)
+                    (%c-lit (javascript-template-object (first (rest template)) (first (rest (rest (rest template)))))))
+              (first (rest (rest template))))))))
+
 (def %c-call
   (fn (_ c callee args)
     (match
@@ -527,7 +538,7 @@
         ((eq? kind (lit %tmp)) (first (rest e)))
         ((eq? kind (lit yield)) (%c-fail "yield is not implemented here yet"))
         ((eq? kind (lit regex)) (%c-fail "regular expression literals are not implemented yet"))
-        ((eq? kind (lit tagged)) (%c-fail "tagged templates are not implemented yet"))
+        ((eq? kind (lit tagged)) (self c (%c-tagged-call e)))
         ((eq? kind (lit spread)) (%c-fail "spread is not implemented here yet"))
         (#t (%c-fail (Str8 append "cannot compile " (Str8 str kind))))))))
 
@@ -1273,6 +1284,7 @@
                 (%g-member c e (fn (_ m) (list kv (%c-expr c m)))))
               ((eq? kind (lit array))
                 (%g-values c (%g-ref e 1) #f (fn (_ vs) (list kv (%c-expr c (list (lit array) vs))))))
+              ((eq? kind (lit tagged)) (self c (%c-tagged-call e) kv))
               ((eq? kind (lit template))
                 (%g-values c (%g-ref e 2) #f (fn (_ vs) (list kv (%c-expr c (list (lit template) (%g-ref e 1) vs))))))
               ((eq? kind (lit object)) (%g-object c (%g-ref e 1) kv))

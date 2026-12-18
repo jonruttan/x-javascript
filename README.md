@@ -19,7 +19,8 @@ Of ES2015 so far:
 
 - **Source text.** The lexical grammar of clause 11: every punctuator,
   numeric literals (`0x`, `0o`, `0b`, legacy octal outside strict code),
-  string escapes (`\u{...}` included), template literals, comments,
+  string escapes (`\u{...}` included), template literals, tagged ones with their frozen
+  template object included, comments,
   automatic semicolon insertion and its restricted productions.
 - **Values.** undefined, null, Boolean, Number and String, a String's
   units UTF-16. A Number is an x integer while it is one exactly, a
@@ -90,7 +91,7 @@ Of ES2015 so far:
 
 Not yet: `WeakMap`, `WeakSet`, `Promise.prototype.finally` and the
 later combinators, timers, `Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
-pattern without the symbol), modules, tagged templates, `with`; the
+pattern without the symbol), modules, `with`; the
 Unicode and locale tables behind `normalize`, `localeCompare`, case
 mapping past ASCII and a Number's `toLocaleString`.
 
