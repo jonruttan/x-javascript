@@ -33,7 +33,8 @@
   javascript-throw-type)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-number javascript-to-integer javascript-instanceof)
 (import javascript/realm javascript-global-object javascript-object-new javascript-method! javascript-flags-method javascript-class-constructor?)
-(import javascript/collections javascript-collection javascript-collection-entries javascript-collection-iterator)
+(import javascript/collections javascript-collection javascript-collection-entries javascript-collection-iterator
+  javascript-weak-collection)
 (import javascript/promise javascript-promise)
 
 (def %i-key (fn (_ s) (str->sym s)))
@@ -289,6 +290,9 @@
                                  "{")))
                      (if (if (int= size 0) (null? keys) #f) (Str8 append open "}")
                        (%i-raw ctx o level "" open "}" keys kind constructor tag))))))
+              ; formatWeakCollection: what a weak one holds is not shown
+              ((not (null? (javascript-weak-collection o)))
+               (Str8 append (%i-prefix constructor (%i-tag o) (javascript-weak-collection o) "") "{ <items unknown> }"))
               ; formatIterator, under getIteratorBraces
               ((not (null? (javascript-collection-iterator o)))
                (let ((view (javascript-collection-iterator o)) (tag (%i-tag o)))

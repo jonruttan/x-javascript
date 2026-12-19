@@ -1,6 +1,6 @@
 ; # x-javascript -- JavaScript on x-lang
 ;
-; ## lib/javascript/collections.x -- Map and Set
+; ## lib/javascript/collections.x -- Map, Set, WeakMap and WeakSet
 ;
 ; @author [Jon Ruttan](jonruttan@gmail.com)
 ; @copyright 2026 Jon Ruttan
@@ -23,6 +23,12 @@
 ; the same key only when they are the same value (SameValueZero, 7.2.10).
 ; A keyed value is held by its cell, so its address is not reused while
 ; the entry is there.
+;
+; WeakMap (23.3) and WeakSet (23.4) hold no entries.  A WeakMap's or
+; WeakSet's state is #(KIND), its identity a table; each key object lists
+; the tables it is in with the value in each, so that an entry is let go
+; with its key, and a table no key reaches is let go however many keys it
+; was given.
 
 (module javascript/collections)
 (import x/type/list)
@@ -36,6 +42,7 @@
 (import javascript/object
   javascript-undefined javascript-nullish? javascript-object? javascript-object-make
   javascript-internal javascript-internal-set! javascript-callable? javascript-call javascript-construct-slot-set!
+  javascript-weak-entries javascript-weak-entries-set!
   javascript-symbol? javascript-symbol-description javascript-symbol-iterator javascript-symbol-to-string-tag
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-define! javascript-define-accessor!)
 (import javascript/runtime javascript-get javascript-to-string)
@@ -247,17 +254,18 @@
 
 ; --- the constructors (23.1.1, 23.2.1) -------------------------------------------------------
 
-; A constructor NAME of KIND objects, its prototype PROTO; ADDER the method
-; the iterable's values are given to, ENTRY? whether each is a [key, value]
+; A constructor NAME of KIND objects, its prototype PROTO, each one's state
+; made by STATE; ADDER the method the iterable's values are given to, ENTRY?
+; whether each is a [key, value]
 (def %k-constructor
-  (fn (_ name kind proto adder entry?)
+  (fn (_ name kind proto state adder entry?)
     (let ((f (javascript-native name 0
                (fn (_ this args) (javascript-throw-type (Str8 append "Constructor " name " requires 'new'"))))))
       (javascript-construct-slot-set! f
         (fn (_ args nt)
           (let ((p (javascript-get nt (%k-key "prototype"))))
             (let ((o (javascript-object-make kind (if (javascript-object? p) p proto))))
-              (javascript-internal-set! o (%k-state-make (if (eq? kind (lit Map)) (lit map) (lit set))))
+              (javascript-internal-set! o (state))
               (let ((iterable (%k-arg args)))
                 (unless (javascript-nullish? iterable)
                   (%k-fill! o iterable adder entry? name)))
@@ -300,7 +308,7 @@
 
 (def %k-map-proto (javascript-object-make (lit Object) javascript-object-prototype))
 (javascript-intrinsic-set! (lit MapPrototype) %k-map-proto)
-(javascript-species-getter! (%k-constructor "Map" (lit Map) %k-map-proto "set" #t))
+(javascript-species-getter! (%k-constructor "Map" (lit Map) %k-map-proto (fn (_) (%k-state-make (lit map))) "set" #t))
 
 (def %k-map (fn (_ this method) (%k-state-of this (lit map) (Str8 append "Map.prototype." method))))
 
@@ -338,7 +346,7 @@
 
 (def %k-set-proto (javascript-object-make (lit Object) javascript-object-prototype))
 (javascript-intrinsic-set! (lit SetPrototype) %k-set-proto)
-(javascript-species-getter! (%k-constructor "Set" (lit Set) %k-set-proto "add" #f))
+(javascript-species-getter! (%k-constructor "Set" (lit Set) %k-set-proto (fn (_) (%k-state-make (lit set))) "add" #f))
 
 (def %k-set (fn (_ this method) (%k-state-of this (lit set) (Str8 append "Set.prototype." method))))
 
@@ -372,6 +380,78 @@
 (javascript-define! %k-set-proto (%k-key "keys") %k-set-values javascript-flags-method)
 (javascript-define! %k-set-proto javascript-symbol-iterator %k-set-values javascript-flags-method)
 (javascript-define! %k-set-proto javascript-symbol-to-string-tag "Set" %k-configurable)
+
+; --- WeakMap (23.3) and WeakSet (23.4) ----------------------------------------------------------
+
+; KEY's entry in TABLE, (TABLE . VALUE), nil when there is none
+(def %k-weak-entry
+  (fn (_ table key)
+    (if (javascript-object? key) (List find (fn (_ e) (same? (first e) table)) (javascript-weak-entries key)) ())))
+
+(def %k-weak-key!
+  (fn (_ key text)
+    (unless (javascript-object? key) (javascript-throw-type (Str8 append "Invalid value used " text)))))
+
+(def %k-weak-others
+  (fn (_ table key) (List filter (fn (_ e) (not (same? (first e) table))) (javascript-weak-entries key))))
+
+(def %k-weak-put!
+  (fn (_ table key v)
+    (javascript-weak-entries-set! key (pair (pair table v) (%k-weak-others table key)))))
+
+(def %k-weak-remove!
+  (fn (_ table key)
+    (if (null? (%k-weak-entry table key)) #f
+      (do (javascript-weak-entries-set! key (%k-weak-others table key)) #t))))
+
+(def %k-weak-proto!
+  (fn (_ name kind adder entry?)
+    (let ((proto (javascript-object-make (lit Object) javascript-object-prototype)))
+      (%k-constructor name (str->sym name) proto (fn (_) (Vector of kind)) adder entry?)
+      (javascript-define! proto javascript-symbol-to-string-tag name %k-configurable)
+      proto)))
+
+(def %k-weak-map-proto (%k-weak-proto! "WeakMap" (lit weak-map) "set" #t))
+(def %k-weak-map (fn (_ this method) (%k-state-of this (lit weak-map) (Str8 append "WeakMap.prototype." method))))
+
+(javascript-method! %k-weak-map-proto "get" 1
+  (fn (_ this args)
+    (let ((e (%k-weak-entry (%k-weak-map this "get") (%k-arg args)))) (if (null? e) javascript-undefined (rest e)))))
+(javascript-method! %k-weak-map-proto "set" 2
+  (fn (_ this args)
+    (let ((table (%k-weak-map this "set")) (key (%k-arg args)))
+      (%k-weak-key! key "as weak map key")
+      (%k-weak-put! table key (%k-arg2 args))
+      this)))
+(javascript-method! %k-weak-map-proto "has" 1
+  (fn (_ this args) (not (null? (%k-weak-entry (%k-weak-map this "has") (%k-arg args))))))
+(javascript-method! %k-weak-map-proto "delete" 1
+  (fn (_ this args) (%k-weak-remove! (%k-weak-map this "delete") (%k-arg args))))
+
+(def %k-weak-set-proto (%k-weak-proto! "WeakSet" (lit weak-set) "add" #f))
+(def %k-weak-set (fn (_ this method) (%k-state-of this (lit weak-set) (Str8 append "WeakSet.prototype." method))))
+
+(javascript-method! %k-weak-set-proto "add" 1
+  (fn (_ this args)
+    (let ((table (%k-weak-set this "add")) (key (%k-arg args)))
+      (%k-weak-key! key "in weak set")
+      (%k-weak-put! table key #t)
+      this)))
+(javascript-method! %k-weak-set-proto "has" 1
+  (fn (_ this args) (not (null? (%k-weak-entry (%k-weak-set this "has") (%k-arg args))))))
+(javascript-method! %k-weak-set-proto "delete" 1
+  (fn (_ this args) (%k-weak-remove! (%k-weak-set this "delete") (%k-arg args))))
+
+; (javascript-weak-collection O) -- "WeakMap" or "WeakSet" when O is one,
+; else nil
+(def javascript-weak-collection
+  (fn (_ o)
+    (let ((s (if (javascript-object? o) (javascript-internal o) ())))
+      (match
+        ((not (Vector vector? s)) ())
+        ((eq? (Vector ref 0 s) (lit weak-map)) "WeakMap")
+        ((eq? (Vector ref 0 s) (lit weak-set)) "WeakSet")
+        (#t ())))))
 
 ; --- what console shows ------------------------------------------------------------------------
 
@@ -413,4 +493,5 @@
         ()))))
 
 (provide javascript/collections
-  javascript-show javascript-collection javascript-collection-entries javascript-collection-iterator)
+  javascript-show javascript-collection javascript-collection-entries javascript-collection-iterator
+  javascript-weak-collection)

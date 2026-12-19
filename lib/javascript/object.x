@@ -14,7 +14,7 @@
 ;   String            javascript/string
 ;   Symbol            a JS-SYMBOL, its description inside
 ;   Object            a JS-OBJECT around a vector of its slots:
-;                     #(CLASS PROTO PROPS EXTENSIBLE? CALL CONSTRUCT INTERNAL)
+;                     #(CLASS PROTO PROPS EXTENSIBLE? CALL CONSTRUCT INTERNAL WEAK)
 ;
 ; CLASS names what kind of object it is (Object, Function, Array, Error, ...),
 ; PROTO is [[Prototype]], an object or null.  PROPS lists the own properties
@@ -22,7 +22,9 @@
 ; accessor #(GET SET FLAGS), FLAGS the writable (1), enumerable (2) and
 ; configurable (4) bits.  CALL is [[Call]], an x function of THIS and the
 ; argument list; CONSTRUCT is [[Construct]], an x function of the argument
-; list and the new target; either is nil where the object has none.
+; list and the new target; either is nil where the object has none.  WEAK
+; lists the entries of the WeakMaps and WeakSets the object is a key of,
+; each (TABLE . VALUE), so that an entry goes when its key does.
 ;
 ; A property key is an x symbol for a String key -- the same symbol however
 ; the string was built -- and the JS-SYMBOL itself for a Symbol key.
@@ -80,7 +82,7 @@
 
 (def javascript-object-make
   (fn (_ class proto)
-    (type-make-instance %js-object-t (Vector of class proto () #t () () ()))))
+    (type-make-instance %js-object-t (Vector of class proto () #t () () () ()))))
 
 (def javascript-class (fn (_ o) (Vector ref 0 (first o))))
 (def javascript-proto (fn (_ o) (Vector ref 1 (first o))))
@@ -95,6 +97,8 @@
 (def javascript-construct-slot-set! (fn (_ o f) (Vector set! 5 f (first o))))
 (def javascript-internal (fn (_ o) (Vector ref 6 (first o))))
 (def javascript-internal-set! (fn (_ o v) (Vector set! 6 v (first o))))
+(def javascript-weak-entries (fn (_ o) (Vector ref 7 (first o))))
+(def javascript-weak-entries-set! (fn (_ o es) (Vector set! 7 es (first o))))
 
 (def javascript-callable? (fn (_ x) (if (type? x %js-object-t) (not (null? (javascript-call-slot x))) #f)))
 (def javascript-constructor? (fn (_ x) (if (type? x %js-object-t) (not (null? (javascript-construct-slot x))) #f)))
@@ -354,7 +358,8 @@
   javascript-object? javascript-object-make javascript-class javascript-proto javascript-proto-set!
   javascript-extensible? javascript-prevent-extensions!
   javascript-call-slot javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set!
-  javascript-internal javascript-internal-set! javascript-callable? javascript-constructor?
+  javascript-internal javascript-internal-set! javascript-weak-entries javascript-weak-entries-set!
+  javascript-callable? javascript-constructor?
   javascript-intrinsic javascript-intrinsic-set!
   javascript-throw-type javascript-throw-range javascript-throw-reference javascript-throw-syntax javascript-throw
   javascript-key-of-string javascript-key->string javascript-array-index
