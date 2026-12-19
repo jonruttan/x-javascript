@@ -54,6 +54,9 @@ Of ES2015 so far:
   they were added, and iterators and `forEach` that see entries deleted
   or added while they run.  A key is found through a `Dict`, by its
   contents or, for an object or a Symbol, by its address.
+- **WeakMap and WeakSet.** Object keys only, as ES2015 has it.  An entry
+  is kept on its key object, so it goes when the key does; neither can be
+  iterated or counted.
 - **Promise.** The constructor, `then`, `catch`, `Promise.resolve`,
   `reject`, `all` and `race`, subclasses through `Symbol.species`, and
   the job queue: the jobs a Script or a prompt entry queues run after it,
@@ -89,7 +92,7 @@ Of ES2015 so far:
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
-Not yet: `WeakMap`, `WeakSet`, `Promise.prototype.finally` and the
+Not yet: `Promise.prototype.finally` and the
 later combinators, timers, `Proxy`, `Reflect`, typed arrays, `RegExp` (so `match` and `search` of a
 pattern without the symbol), modules, `with`; the
 Unicode and locale tables behind `normalize`, `localeCompare`, case
@@ -121,7 +124,7 @@ Where it differs from node:
       builtins.x   the standard built-in objects
       iterators.x  Symbol and the built-in iterators
       generator.x  generator functions, objects and their driver
-      collections.x  Map and Set and their iterators
+      collections.x  Map, Set, their iterators, WeakMap and WeakSet
       promise.x    Promise and the job queue
       json.x       JSON.parse and JSON.stringify
       console.x    console, util.format and util.inspect
