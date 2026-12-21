@@ -36,6 +36,7 @@
 (import javascript/collections javascript-collection javascript-collection-entries javascript-collection-iterator
   javascript-weak-collection)
 (import javascript/promise javascript-promise)
+(import javascript/regexp javascript-regexp-text)
 
 (def %i-key (fn (_ s) (str->sym s)))
 (def %i-key-constructor (str->sym "constructor"))
@@ -281,6 +282,10 @@
                                  (if (null? constructor) " (null prototype)" (Str8 append " (" constructor ")")))
                                ": " (%i-primitive (%i-context 0) (javascript-internal o)) "]")))
                    (if (null? keys) base (%i-raw ctx o level base "{" "}" keys (lit object) constructor "")))))
+              ; formatRegExp
+              ((not (null? (javascript-regexp-text o)))
+               (let ((base (javascript-regexp-text o)))
+                 (if (null? keys) base (%i-raw ctx o level base "{" "}" keys (lit object) constructor ""))))
               ; formatMap and formatSet
               ((not (null? (javascript-collection o)))
                (let ((c (javascript-collection o)) (tag (%i-tag o)))

@@ -122,12 +122,68 @@
         (let ((recs (%js-records toks start #f ())))
           (Vector from-list (List append recs (list (Vector of (lit eof) "" n #t)))))))))
 
+; The byte of SRC that ends the line holding byte START: a line feed or
+; carriage return, or the length
+(def %js-line-end-at
+  (fn (_ src start)
+    (let ((n (str-byte-len src)))
+      (let ((go (fn (self i)
+                  (if (int< i n)
+                    (let ((b (javascript-byte-at src i))) (if (int= b 10) i (if (int= b 13) i (self (int+ i 1)))))
+                    n))))
+        (go start)))))
+
+; The records of vector OLD from index K on, a list
+(def %js-records-from
+  (fn (_ old k)
+    (let ((go (fn (self i acc) (if (int< i k) acc (self (- i 1) (pair (Vector ref i old) acc))))))
+      (go (- (Vector length old) 1) ()))))
+
+; RECS, new records to a bound of the source, followed by the records of
+; vector OLD from index J on once one of RECS starts where an old one does
+; with the same token: nil when none does.  The last of RECS may be cut by
+; the bound, so it stands only when END? (the bound is the end).
+(def %js-rejoin
+  (fn (self recs old j end? acc)
+    (if (null? recs) ()
+      (if (if (null? (rest recs)) (not end?) #f) ()
+        (let ((r (first recs)) (n (Vector length old)))
+          (let ((k (let ((skip (fn (me k) (if (if (int< k n) (int< (Vector ref 2 (Vector ref k old)) (Vector ref 2 r)) #f) (me (int+ k 1)) k))))
+                     (skip j))))
+            (let ((o (if (int< k n) (Vector ref k old) ())))
+              (if (if (null? o) #f
+                    (if (int= (Vector ref 2 o) (Vector ref 2 r))
+                      (if (eq? (Vector ref 0 o) (Vector ref 0 r))
+                        (if (Str8 =? (Vector ref 1 o) (Vector ref 1 r)) (eq? (Vector ref 3 o) (Vector ref 3 r)) #f)
+                        #f)
+                      #f))
+                (List append (List reverse acc) (%js-records-from old k))
+                (self (rest recs) old k end? (pair r acc))))))))))
+
+; (javascript-lex-again SRC START OLD J) -- the tokens of SRC from byte
+; START, as javascript-lex-from gives them, where OLD, the tokens of an
+; earlier lexing, are taken from index J on once the two agree: the source
+; is read again a line at a time until they do
+(def javascript-lex-again
+  (fn (_ src start old j)
+    (let ((n (str-byte-len src)))
+      (let ((go (fn (self bound)
+                  (let ((end? (int= bound n)))
+                    (let ((recs (%js-records (if (int< start bound) (%js-lexer read-span src start (- bound start)) ()) start #f ())))
+                      (let ((joined (%js-rejoin recs old j end? ())))
+                        (match
+                          ((not (null? joined)) (Vector from-list joined))
+                          (end? (Vector from-list (List append recs (list (Vector of (lit eof) "" n #t)))))
+                          (#t (self (%js-line-end-at src (int+ bound 1)))))))))))
+        (go (%js-line-end-at src start))))))
+
 ; (javascript-regex-at SRC START) -- the regular expression literal at byte
 ; START of SRC, as (BODY FLAGS LENGTH): BODY its text between the slashes,
-; FLAGS the letters after; nil when no literal starts there.
+; FLAGS the letters after; nil when no literal starts there.  A literal
+; holds no line terminator, so only its line is read.
 (def javascript-regex-at
   (fn (_ src start)
-    (let ((toks (%js-regex-lexer read-span src start (- (str-byte-len src) start))))
+    (let ((toks (%js-regex-lexer read-span src start (- (%js-line-end-at src start) start))))
       (if (if (null? toks) #t (not (eq? (first (first toks)) (lit regex)))) ()
         (let ((raw (first (rest (first toks))))
               (flags (if (if (null? (rest toks)) #f (eq? (first (first (rest toks))) (lit flags)))
@@ -136,4 +192,4 @@
           (list (Str8 sub 1 (- (str-byte-len raw) 2) raw) flags
                 (int+ (str-byte-len raw) (str-byte-len flags))))))))
 
-(provide javascript/lex javascript-lex javascript-lex-from javascript-regex-at)
+(provide javascript/lex javascript-lex javascript-lex-from javascript-lex-again javascript-regex-at)

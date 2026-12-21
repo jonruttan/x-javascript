@@ -55,6 +55,7 @@
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical! javascript-global-initialize!
   javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template javascript-template-object
   javascript-make-class javascript-class-accessor! javascript-flags-method)
+(import javascript/regexp javascript-regexp-flags? javascript-regexp-compile javascript-regexp-literal)
 (import javascript/iterate
   javascript-get-iterator javascript-iterator-step javascript-iterator-close javascript-iterable-list javascript-iterable-take)
 (import javascript/generator
@@ -537,10 +538,18 @@
         ; a value a generator's body holds in a temporary across a yield
         ((eq? kind (lit %tmp)) (first (rest e)))
         ((eq? kind (lit yield)) (%c-fail "yield is not implemented here yet"))
-        ((eq? kind (lit regex)) (%c-fail "regular expression literals are not implemented yet"))
+        ((eq? kind (lit regex)) (%c-regex (first (rest e)) (first (rest (rest e)))))
         ((eq? kind (lit tagged)) (self c (%c-tagged-call e)))
         ((eq? kind (lit spread)) (%c-fail "spread is not implemented here yet"))
         (#t (%c-fail (Str8 append "cannot compile " (Str8 str kind))))))))
+
+; A regular expression literal (12.2.8): its pattern compiled here, an
+; early SyntaxError when it is none, and a new RegExp each time it is
+; evaluated
+(def %c-regex
+  (fn (_ source flags)
+    (unless (javascript-regexp-flags? flags) (%c-fail "Invalid regular expression flags"))
+    (list javascript-regexp-literal (%c-lit (javascript-regexp-compile source flags)) (%c-lit source) (%c-lit flags))))
 
 ; The source text V8 quotes for a callee in a TypeError: a name or a
 ; property chain of names, (intermediate value) for anything else
