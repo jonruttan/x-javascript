@@ -38,8 +38,9 @@
 (import x/type/vector)
 (import x/type/err)
 (import x/core/doors int+ int- int< int= int& int| int<< int>> str-byte-len str-byte-sub)
+(import x/sys/collect collect-tick!)
 (import javascript/bytes javascript-byte-at)
-(import javascript/lex javascript-lex javascript-lex-from javascript-regex-at)
+(import javascript/lex javascript-lex javascript-lex-from javascript-lex-again javascript-regex-at)
 (import javascript/string javascript-string-of-units javascript-string-of-utf8 javascript-string-units)
 (import javascript/number javascript-literal-value)
 
@@ -65,8 +66,12 @@
 (def %t-offset (fn (_ t) (Vector ref 2 t)))
 (def %t-nl? (fn (_ t) (Vector ref 3 t)))
 
+; Each token taken ticks x/sys/collect, as a pass of a compiled loop does:
+; the parse of a Script makes some 14,000 objects a token (measured), which
+; x keeps until something collects
 (def %p-advance!
   (fn (_ p)
+    (collect-tick!)
     (let ((t (%p-peek p)))
       (unless (eq? (%t-tag t) (lit eof)) (Vector set! 1 (int+ (%p-i p) 1) p))
       t)))
@@ -289,12 +294,13 @@
 
 ; A regular expression where an expression starts: the text from the / is
 ; read again by the literal's own rule, and the tokens after it lexed anew
+; until they agree with the old ones
 (def %p-regex
   (fn (_ p t)
     (let ((r (javascript-regex-at (%p-src p) (%t-offset t))))
       (if (null? r) (%p-fail p "Invalid regular expression: missing /")
         (do
-          (Vector set! 0 (javascript-lex-from (%p-src p) (int+ (%t-offset t) (first (rest (rest r))))) p)
+          (Vector set! 0 (javascript-lex-again (%p-src p) (int+ (%t-offset t) (first (rest (rest r)))) (%p-toks p) (%p-i p)) p)
           (Vector set! 1 0 p)
           (list (lit regex) (javascript-string-of-utf8 (first r)) (first (rest r))))))))
 

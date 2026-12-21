@@ -88,14 +88,18 @@ Of ES2015 so far:
   constructing through a subclass, `splice`, `find`, `findIndex`, `fill`,
   `copyWithin`, `lastIndexOf`, `reduceRight` among them), the `Error`
   constructors, `Reflect` with every ES2015 function but the withdrawn
-  `enumerate`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`.
+  `enumerate`, `RegExp` (literals, the constructor, `exec`, `test`,
+  `lastIndex`, the flag and `source` accessors, `toString`, the g, i, m,
+  u and y flags, run by a backtracking matcher of its own), `parseInt`,
+  `parseFloat`, `isNaN`, `isFinite`.
 - **console.** `log`, `info`, `debug`, `error` and `warn`, formatting as
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
 Not yet: `Promise.prototype.finally` and the
-later combinators, timers, `Proxy`, typed arrays, `RegExp` (so `match` and `search` of a
-pattern without the symbol), modules, `with`; the
+later combinators, timers, `Proxy`, typed arrays, String's `match`, `replace`, `search` and
+`split` with a RegExp and the `Symbol.match` methods behind them, a
+match's `groups` and named groups, modules, `with`; the
 Unicode and locale tables behind `normalize`, `localeCompare`, case
 mapping past ASCII and a Number's `toLocaleString`.
 
@@ -127,6 +131,8 @@ Where it differs from node:
       generator.x  generator functions, objects and their driver
       collections.x  Map, Set, their iterators, WeakMap and WeakSet
       reflect.x    the Reflect object
+      pattern.x    RegExp patterns: their grammar and matcher
+      regexp.x     the RegExp object
       promise.x    Promise and the job queue
       json.x       JSON.parse and JSON.stringify
       console.x    console, util.format and util.inspect
