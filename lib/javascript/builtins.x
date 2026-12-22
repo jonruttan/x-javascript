@@ -413,6 +413,22 @@
       (javascript-native "get [Symbol.species]" 0 (fn (_ this args) this))
       javascript-undefined 4)))
 
+; (javascript-species-constructor O DEFAULT) -- SpeciesConstructor (7.3.20):
+; the constructor O's constructor names under Symbol.species, DEFAULT when
+; there is none
+(def javascript-species-constructor
+  (fn (_ o default)
+    (let ((c (javascript-get o (%b-key "constructor"))))
+      (match
+        ((javascript-undefined? c) default)
+        ((not (javascript-object? c)) (javascript-throw-type "The .constructor property is not an object"))
+        (#t
+          (let ((s (javascript-get c javascript-symbol-species)))
+            (match
+              ((javascript-nullish? s) default)
+              ((javascript-constructor? s) s)
+              (#t (javascript-throw-type "object.constructor[Symbol.species] is not a constructor")))))))))
+
 ; --- Boolean (19.3) ----------------------------------------------------------------
 
 (def %b-boolean-proto (javascript-object-make (lit Boolean) %b-object-proto))
@@ -933,27 +949,37 @@
               (javascript-array-of
                 (if (if (null? lim) #f (int< lim (List length pieces))) (List take lim pieces) pieces)))))))))
 
-; GetSubstitution (21.1.3.14.1) for a match with no captures: $$, $&, $`
-; and $' are replaced, anything else after $ is kept
-(def %b-substitution
-  (fn (_ matched s position replacement)
+; The decimal digit unit U's value, nil when it is none
+(def %b-decimal (fn (_ u) (if (if (int< 47 u) (int< u 58) #f) (int- u 48) ())))
+
+; (javascript-substitution MATCHED S POSITION CAPTURES REPLACEMENT) --
+; GetSubstitution (21.1.3.14.1): REPLACEMENT with $$, $&, $`, $' and $n
+; or $nn replaced, CAPTURES a list of each group's text or undefined.  A
+; $nn past the captures is read as $n then a digit, as V8 does; anything
+; else after $ is kept.
+(def javascript-substitution
+  (fn (_ matched s position captures replacement)
     (let ((us (javascript-string-units replacement))
-          (tail (int+ position (javascript-string-length matched))))
-      (let ((go (fn (self xs acc)
-                  (match
-                    ((null? xs) (List reverse acc))
-                    ((if (int= (first xs) 36) (pair? (rest xs)) #f)
-                      (let ((c (first (rest xs))))
-                        (let ((piece (match
-                                       ((int= c 36) (list 36))
-                                       ((int= c 38) (javascript-string-units matched))
-                                       ((int= c 96) (javascript-string-units (javascript-string-slice s 0 position)))
-                                       ((int= c 39) (javascript-string-units (javascript-string-slice s tail (javascript-string-length s))))
-                                       (#t ()))))
-                          (if (null? piece) (self (rest xs) (pair 36 acc))
-                            (self (rest (rest xs)) (List append (List reverse piece) acc))))))
-                    (#t (self (rest xs) (pair (first xs) acc)))))))
-        (javascript-string-of-units (go us ()))))))
+          (tail (int+ position (javascript-string-length matched)))
+          (m (List length captures)))
+      (let ((capture (fn (_ n) (let ((c (List ref (int- n 1) captures))) (if (javascript-undefined? c) () (javascript-string-units c))))))
+        (let ((go (fn (self xs acc)
+                    (match
+                      ((null? xs) (List reverse acc))
+                      ((if (int= (first xs) 36) (pair? (rest xs)) #f)
+                        (let ((c (first (rest xs))) (after (rest (rest xs))))
+                          (let ((d1 (%b-decimal c)) (d2 (if (pair? after) (%b-decimal (first after)) ())))
+                            (let ((two (if (if (null? d1) #f (not (null? d2))) (int+ (int* 10 d1) d2) 0)))
+                              (match
+                                ((int= c 36) (self after (pair 36 acc)))
+                                ((int= c 38) (self after (List append (List reverse (javascript-string-units matched)) acc)))
+                                ((int= c 96) (self after (List append (List reverse (javascript-string-units (javascript-string-slice s 0 position))) acc)))
+                                ((int= c 39) (self after (List append (List reverse (javascript-string-units (javascript-string-slice s tail (javascript-string-length s)))) acc)))
+                                ((if (int< 0 two) (not (int< m two)) #f) (self (rest after) (List append (List reverse (capture two)) acc)))
+                                ((if (null? d1) #f (if (int< 0 d1) (not (int< m d1)) #f)) (self after (List append (List reverse (capture d1)) acc)))
+                                (#t (self (rest xs) (pair 36 acc))))))))
+                      (#t (self (rest xs) (pair (first xs) acc)))))))
+          (javascript-string-of-units (go us ())))))))
 
 ; String.prototype.replace (21.1.3.14): a pattern with Symbol.replace
 ; replaces; else the first occurrence of the pattern's text, by a function's
@@ -969,21 +995,24 @@
                 (let ((at (%b-index-of s search 0)))
                   (if (null? at) s
                     (let ((text (if callable (javascript-to-string (javascript-call replace-value javascript-undefined (list search at s)))
-                                  (%b-substitution search s at replace-value))))
+                                  (javascript-substitution search s at () replace-value))))
                       (javascript-string-concat (javascript-string-slice s 0 at)
                         (javascript-string-concat text
                           (javascript-string-slice s (int+ at (javascript-string-length search)) (javascript-string-length s)))))))))))))))
 
 ; String.prototype.match and search (21.1.3.11, 21.1.3.15): a pattern with
-; the method asks it; anything else would be made a RegExp
+; the method asks it; anything else is made a RegExp (RegExpCreate), whose
+; method is asked
 (List for-each
   (fn (_ e)
     (%b-string-method! (first e) 1
       (fn (_ this args)
         (let ((pattern (%b-arg args 0)))
           (let ((m (%b-pattern-method pattern (rest e))))
-            (if (null? m) (javascript-throw-type (Str8 append "String.prototype." (first e) ": RegExp is not implemented yet"))
-              (javascript-call m pattern (list this))))))))
+            (if (not (null? m)) (javascript-call m pattern (list this))
+              (let ((s (javascript-to-string this)))
+                (let ((rx (let ((c (javascript-intrinsic (lit RegExp)))) (javascript-construct c (list pattern javascript-undefined) c))))
+                  (javascript-call (javascript-get rx (rest e)) rx (list s))))))))))
   (list (pair "match" javascript-symbol-match) (pair "search" javascript-symbol-search)))
 
 (%b-string-method! "concat" 1
@@ -1444,4 +1473,5 @@
 (def javascript-descriptor-of %b-descriptor-of)
 
 (provide javascript/builtins
-  javascript-species-getter! javascript-define-property! javascript-descriptor-of)
+  javascript-species-getter! javascript-species-constructor javascript-substitution javascript-define-property!
+  javascript-descriptor-of)

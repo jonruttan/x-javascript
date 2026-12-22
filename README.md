@@ -90,16 +90,16 @@ Of ES2015 so far:
   constructors, `Reflect` with every ES2015 function but the withdrawn
   `enumerate`, `RegExp` (literals, the constructor, `exec`, `test`,
   `lastIndex`, the flag and `source` accessors, `toString`, the g, i, m,
-  u and y flags, run by a backtracking matcher of its own), `parseInt`,
+  u and y flags, run by a backtracking matcher of its own, and the
+  `Symbol.match`, `Symbol.replace`, `Symbol.search` and `Symbol.split`
+  methods String's `match`, `replace`, `search` and `split` ask), `parseInt`,
   `parseFloat`, `isNaN`, `isFinite`.
 - **console.** `log`, `info`, `debug`, `error` and `warn`, formatting as
   node's `util.format` and `util.inspect` do with their defaults: depth
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
 Not yet: `Promise.prototype.finally` and the
-later combinators, timers, `Proxy`, typed arrays, String's `match`, `replace`, `search` and
-`split` with a RegExp and the `Symbol.match` methods behind them, a
-match's `groups` and named groups, modules, `with`; the
+later combinators, timers, `Proxy`, typed arrays, a match's `groups` and named groups, modules, `with`; the
 Unicode and locale tables behind `normalize`, `localeCompare`, case
 mapping past ASCII and a Number's `toLocaleString`.
 

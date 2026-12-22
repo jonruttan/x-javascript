@@ -24,19 +24,21 @@
 (import javascript/bytes javascript-byte-at)
 (import javascript/string
   javascript-string? javascript-string-units javascript-string-of-units javascript-string-length javascript-string-slice
-  javascript-string->utf8)
+  javascript-string-unit javascript-string-concat javascript-string->utf8)
 (import javascript/number javascript-int? javascript-num<)
 (import javascript/object
   javascript-undefined javascript-undefined? javascript-null javascript-object? javascript-object-make javascript-class
   javascript-internal javascript-internal-set! javascript-callable? javascript-call javascript-construct-slot-set!
-  javascript-symbol-match javascript-intrinsic-set! javascript-throw-type javascript-throw-syntax
-  javascript-define! javascript-define-accessor!)
+  javascript-symbol-match javascript-symbol-replace javascript-symbol-search javascript-symbol-split
+  javascript-intrinsic-set! javascript-throw-type javascript-throw-syntax javascript-define! javascript-define-accessor!
+  javascript-construct)
 (import javascript/runtime
-  javascript-get javascript-put! javascript-to-string javascript-to-integer javascript-truthy? javascript-same-value?)
+  javascript-get javascript-put! javascript-to-string javascript-to-integer javascript-to-uint32 javascript-to-key
+  javascript-truthy? javascript-same-value?)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-native javascript-method!
   javascript-array-of)
-(import javascript/builtins javascript-species-getter!)
+(import javascript/builtins javascript-species-getter! javascript-species-constructor javascript-substitution)
 (import javascript/collections javascript-show)
 (import javascript/pattern javascript-pattern-compile javascript-pattern-groups javascript-pattern-match)
 
@@ -215,6 +217,152 @@
   (fn (_ this args)
     (unless (javascript-object? this) (%x-incompatible "test" this))
     (not (eq? (%x-exec this (javascript-to-string (%x-arg args 0)) "test") javascript-null))))
+
+; --- the String methods' symbols -------------------------------------------------------
+
+(def %x-index (fn (_ i) (javascript-to-key i)))
+(def %x-receiver (fn (_ this name) (unless (javascript-object? this) (%x-incompatible name this))))
+(def %x-text-of (fn (_ v) (if (javascript-undefined? v) v (javascript-to-string v))))
+
+; The count past a result's match: its length less one, never below 0
+(def %x-captures-in
+  (fn (_ result)
+    (let ((n (javascript-to-integer (javascript-get result (%x-key "length")))))
+      (if (if (javascript-int? n) (int< 1 n) #f) (int- n 1) 0))))
+
+; AdvanceStringIndex (21.2.5.2.3): the unit after I of S, past a surrogate
+; pair when UNICODE
+(def %x-advance
+  (fn (_ s i unicode)
+    (let ((n (javascript-string-length s)))
+      (if (if unicode (int< (int+ i 1) n) #f)
+        (let ((hi (javascript-string-unit s i)) (lo (javascript-string-unit s (int+ i 1))))
+          (if (if (int< 55295 hi) (if (int< hi 56320) (if (int< 56319 lo) (int< lo 57344) #f) #f) #f) (int+ i 2) (int+ i 1)))
+        (int+ i 1)))))
+
+; An empty match's step: lastIndex of R moved past the unit it stands at
+(def %x-step!
+  (fn (_ r s unicode)
+    (javascript-put! r %x-last-index
+      (%x-advance s (%x-length-up-to (javascript-get r %x-last-index) (javascript-string-length s)) unicode) #t)))
+
+; The results of R's exec over S: the first only, or with GLOBAL each from
+; lastIndex 0 on, an empty match stepping past its place
+(def %x-results
+  (fn (_ r s global name)
+    (let ((unicode (if global (javascript-truthy? (javascript-get r (%x-key "unicode"))) #f)))
+      (when global (javascript-put! r %x-last-index 0 #t))
+      (let ((go (fn (self acc)
+                  (let ((result (%x-exec r s name)))
+                    (match
+                      ((eq? result javascript-null) (List reverse acc))
+                      ((not global) (list result))
+                      (#t
+                        (do
+                          (when (int= 0 (javascript-string-length (javascript-to-string (javascript-get result (%x-index 0)))))
+                            (%x-step! r s unicode))
+                          (self (pair result acc)))))))))
+        (go ())))))
+
+; RegExp.prototype[Symbol.match] (21.2.5.6)
+(javascript-define! %x-proto javascript-symbol-match
+  (javascript-native "[Symbol.match]" 1
+    (fn (_ this args)
+      (%x-receiver this "@@match")
+      (let ((s (javascript-to-string (%x-arg args 0))))
+        (if (not (javascript-truthy? (javascript-get this (%x-key "global")))) (%x-exec this s "@@match")
+          (let ((results (%x-results this s #t "@@match")))
+            (if (null? results) javascript-null
+              (javascript-array-of
+                (List map (fn (_ r) (javascript-to-string (javascript-get r (%x-index 0)))) results))))))))
+  javascript-flags-method)
+
+; RegExp.prototype[Symbol.replace] (21.2.5.8): each result's match replaced
+; by a function's answer or GetSubstitution of the replacement text
+(javascript-define! %x-proto javascript-symbol-replace
+  (javascript-native "[Symbol.replace]" 2
+    (fn (_ this args)
+      (%x-receiver this "@@replace")
+      (let ((s (javascript-to-string (%x-arg args 0))) (value (%x-arg args 1)))
+        (let ((len (javascript-string-length s)) (functional (javascript-callable? value)))
+          (let ((value (if functional value (javascript-to-string value))))
+            (let ((results (%x-results this s (javascript-truthy? (javascript-get this (%x-key "global"))) "@@replace")))
+              (let ((go (fn (self rs next acc)
+                          (if (null? rs)
+                            (List fold (fn (_ text piece) (javascript-string-concat piece text))
+                              (if (int< next len) (javascript-string-slice s next len) "") acc)
+                            (let ((r (first rs)))
+                              (let ((n (%x-captures-in r)) (matched (javascript-to-string (javascript-get r (%x-index 0)))))
+                                (let ((at (%x-length-up-to (javascript-get r (%x-key "index")) len))
+                                      (captures (List map (fn (_ k) (%x-text-of (javascript-get r (%x-index k)))) (List range 1 (int+ n 1)))))
+                                  (let ((position (if (int< len at) len at)))
+                                    (let ((text (if functional
+                                                  (javascript-to-string
+                                                    (javascript-call value javascript-undefined
+                                                      (pair matched (List append captures (list position s)))))
+                                                  (javascript-substitution matched s position captures value))))
+                                      (if (int< position next) (self (rest rs) next acc)
+                                        (self (rest rs) (int+ position (javascript-string-length matched))
+                                          (pair text (pair (javascript-string-slice s next position) acc)))))))))))))
+                (go results 0 ()))))))))
+  javascript-flags-method)
+
+; RegExp.prototype[Symbol.search] (21.2.5.9): the index of the first match
+; from 0, lastIndex left as it was
+(javascript-define! %x-proto javascript-symbol-search
+  (javascript-native "[Symbol.search]" 1
+    (fn (_ this args)
+      (%x-receiver this "@@search")
+      (let ((s (javascript-to-string (%x-arg args 0))) (previous (javascript-get this %x-last-index)))
+        (unless (javascript-same-value? previous 0) (javascript-put! this %x-last-index 0 #t))
+        (let ((result (%x-exec this s "@@search")))
+          (unless (javascript-same-value? (javascript-get this %x-last-index) previous)
+            (javascript-put! this %x-last-index previous #t))
+          (if (eq? result javascript-null) -1 (javascript-get result (%x-key "index")))))))
+  javascript-flags-method)
+
+; RegExp.prototype[Symbol.split] (21.2.5.11): a sticky copy made by the
+; species constructor tried at each unit; the pieces between its matches
+; and their captures, at most LIMIT of them
+(javascript-define! %x-proto javascript-symbol-split
+  (javascript-native "[Symbol.split]" 2
+    (fn (_ this args)
+      (%x-receiver this "@@split")
+      (let ((s (javascript-to-string (%x-arg args 0))) (limit (%x-arg args 1)))
+        (let ((c (javascript-species-constructor this %x-constructor))
+              (flags (javascript-to-string (javascript-get this (%x-key "flags")))))
+          (let ((units (javascript-string-units flags)))
+            (let ((unicode (List includes? 117 units))
+                  (splitter (javascript-construct c
+                              (list this (if (List includes? 121 units) flags (javascript-string-concat flags "y"))) c)))
+              (let ((lim (if (javascript-undefined? limit) () (javascript-to-uint32 limit)))
+                    (size (javascript-string-length s)))
+                (let ((full? (fn (_ n) (if (null? lim) #f (int= n lim))))
+                      (done (fn (_ acc) (javascript-array-of (List reverse acc)))))
+                  (match
+                    ((full? 0) (javascript-array-of ()))
+                    ((int= size 0)
+                     (javascript-array-of (if (eq? (%x-exec splitter s "@@split") javascript-null) (list s) ())))
+                    (#t
+                      (let ((go (fn (self p q acc n)
+                                  (if (not (int< q size))
+                                    (done (pair (javascript-string-slice s p size) acc))
+                                    (do
+                                      (javascript-put! splitter %x-last-index q #t)
+                                      (let ((z (%x-exec splitter s "@@split")))
+                                        (if (eq? z javascript-null) (self p (%x-advance s q unicode) acc n)
+                                          (let ((e (let ((e (%x-length-up-to (javascript-get splitter %x-last-index) size))) (if (int< size e) size e))))
+                                            (if (int= e p) (self p (%x-advance s q unicode) acc n)
+                                              (let ((acc (pair (javascript-string-slice s p q) acc)) (n (int+ n 1)))
+                                                (if (full? n) (done acc)
+                                                  (let ((ncaps (%x-captures-in z)))
+                                                    (let ((more (fn (me i acc n)
+                                                                  (if (int< ncaps i) (self e e acc n)
+                                                                    (let ((acc (pair (javascript-get z (%x-index i)) acc)) (n (int+ n 1)))
+                                                                      (if (full? n) (done acc) (me (int+ i 1) acc n)))))))
+                                                      (more 1 acc n))))))))))))))
+                        (go 0 0 () 0))))))))))))
+  javascript-flags-method)
 
 ; --- the accessors -------------------------------------------------------------------
 

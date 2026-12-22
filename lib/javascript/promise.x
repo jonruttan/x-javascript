@@ -27,15 +27,15 @@
 (import x/type/vector)
 (import x/core/doors int+ int- int= str->sym)
 (import javascript/object
-  javascript-undefined javascript-null javascript-object? javascript-object-make javascript-internal javascript-internal-set!
+  javascript-undefined javascript-object? javascript-object-make javascript-internal javascript-internal-set!
   javascript-callable? javascript-constructor? javascript-call javascript-construct javascript-construct-slot-set!
-  javascript-symbol-species javascript-symbol-to-string-tag javascript-intrinsic-set! javascript-define!
+  javascript-symbol-to-string-tag javascript-intrinsic-set! javascript-define!
   javascript-throw-type)
 (import javascript/runtime javascript-get javascript-error-value)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-native javascript-method!
   javascript-array-of)
-(import javascript/builtins javascript-species-getter!)
+(import javascript/builtins javascript-species-getter! javascript-species-constructor)
 (import javascript/iterate javascript-get-iterator javascript-iterator-step javascript-iterator-close)
 (import javascript/collections javascript-show)
 
@@ -192,20 +192,6 @@
       (Vector set! 5 #t s)
       (Vector ref 0 cap))))
 
-; SpeciesConstructor (7.3.20) of the promise O
-(def %p-species
-  (fn (_ o)
-    (let ((c (javascript-get o (%p-key "constructor"))))
-      (match
-        ((eq? c javascript-undefined) %p-promise)
-        ((not (javascript-object? c)) (javascript-throw-type "The .constructor property is not an object"))
-        (#t
-          (let ((s (javascript-get c javascript-symbol-species)))
-            (match
-              ((if (eq? s javascript-undefined) #t (eq? s javascript-null)) %p-promise)
-              ((javascript-constructor? s) s)
-              (#t (javascript-throw-type "object.constructor[Symbol.species] is not a constructor")))))))))
-
 (def %p-invoke (fn (_ o name args) (javascript-call (javascript-get o (%p-key name)) o args)))
 
 ; --- the constructor (25.4.3) ----------------------------------------------------------------
@@ -329,7 +315,7 @@
       (when (null? s)
         (javascript-throw-type
           (Str8 append "Method Promise.prototype.then called on incompatible receiver " (javascript-show this))))
-      (%p-then! s (%p-arg args) (%p-arg2 args) (%p-capability (%p-species this))))))
+      (%p-then! s (%p-arg args) (%p-arg2 args) (%p-capability (javascript-species-constructor this %p-promise))))))
 
 (javascript-method! %p-proto "catch" 1
   (fn (_ this args) (%p-invoke this "then" (list javascript-undefined (%p-arg args)))))
