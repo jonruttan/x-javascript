@@ -36,6 +36,7 @@
 (import x/type/list)
 (import x/type/str)
 (import x/type/vector)
+(import x/type/dict)
 (import x/type/err)
 (import x/core/doors int+ int- int< int= int& int| int<< int>> str-byte-len str-byte-sub)
 (import x/sys/collect collect-tick!)
@@ -133,6 +134,12 @@
 (def %js-strict-reserved
   (list "implements" "interface" "let" "package" "private" "protected" "public" "static" "yield"))
 
+; The texts of WORDS as a Dict, each found by one lookup
+(def %js-word-set
+  (fn (_ words) (let ((d (Dict make))) (List for-each (fn (_ w) (d set! w #t)) words) d)))
+(def %js-reserved-set (%js-word-set %js-reserved))
+(def %js-strict-reserved-set (%js-word-set %js-strict-reserved))
+
 ; Is the innermost function a generator's body?  Its flag stands just
 ; inside the function's own
 (def %p-in-generator?
@@ -143,8 +150,8 @@
 (def %p-reserved?
   (fn (_ p s)
     (match
-      ((List any? (fn (_ r) (str=? r s)) %js-reserved) #t)
-      ((%p-strict? p) (List any? (fn (_ r) (str=? r s)) %js-strict-reserved))
+      ((%js-reserved-set has? s) #t)
+      ((%p-strict? p) (%js-strict-reserved-set has? s))
       (#t (if (str=? s "yield") (%p-in-generator? p) #f)))))
 
 ; An IdentifierReference or BindingIdentifier: a name no reserved word spells
@@ -513,30 +520,43 @@
         (list "+" "-")
         (list "*" "/" "%")))
 
-; The operator at the current token in OPS, nil when none; `in` only where IN?
-(def %p-binary-op
-  (fn (_ p ops in)
+; Each binary operator's precedence, its level in %js-binary-levels from 1
+(def %js-binary-precedence
+  (let ((d (Dict make)))
+    (let ((go (fn (self levels n)
+                (unless (null? levels)
+                  (List for-each (fn (_ op) (d set! op n)) (first levels))
+                  (self (rest levels) (int+ n 1))))))
+      (go %js-binary-levels 1)
+      d)))
+
+; The precedence of the binary operator at the current token, 0 when none
+; stands there; `in` only where IN?
+(def %p-binary-precedence
+  (fn (_ p in)
     (let ((t (%p-peek p)))
       (let ((text (%t-text t)) (tag (%t-tag t)))
         (if (if (eq? tag (lit punct)) #t
               (if (eq? tag (lit name)) (if (str=? text "instanceof") #t (if in (str=? text "in") #f)) #f))
-          (List find (fn (_ o) (str=? o text)) ops)
-          ())))))
+          (let ((n (%js-binary-precedence get text))) (if (null? n) 0 n))
+          0)))))
 
+; The binary operators from precedence LEAST up (12.6 to 12.12), by
+; precedence climbing: one operand, then each operator of LEAST or higher
+; with its right side read past its own level, so each associates left
 (def %p-binary
-  (fn (self p levels in)
-    (if (null? levels) (%p-unary p)
-      (let ((go (fn (loop left)
-                  (let ((op (%p-binary-op p (first levels) in)))
-                    (if (null? op) left
-                      (do (%p-advance! p)
-                          (loop (list (if (if (str=? op "||") #t (str=? op "&&")) (lit logical) (lit binary))
-                                      op left (self p (rest levels) in)))))))))
-        (go (self p (rest levels) in))))))
+  (fn (self p least in)
+    (let ((go (fn (loop left)
+                (let ((n (%p-binary-precedence p in)))
+                  (if (int< n least) left
+                    (let ((op (%t-text (%p-advance! p))))
+                      (loop (list (if (if (str=? op "||") #t (str=? op "&&")) (lit logical) (lit binary))
+                                  op left (self p (int+ n 1) in)))))))))
+      (go (%p-unary p)))))
 
 (def %p-conditional
   (fn (_ p in)
-    (let ((c (%p-binary p %js-binary-levels in)))
+    (let ((c (%p-binary p 1 in)))
       (if (%p-eat-punct! p "?")
         (let ((a (%p-assignment p #t)))
           (%p-expect! p ":")
@@ -581,7 +601,7 @@
               (first (rest e)))))
         (#t (%p-fail p "Invalid destructuring assignment target"))))))
 
-(def %js-assign-ops (list "=" "+=" "-=" "*=" "/=" "%=" "<<=" ">>=" ">>>=" "&=" "|=" "^="))
+(def %js-assign-ops (%js-word-set (list "=" "+=" "-=" "*=" "/=" "%=" "<<=" ">>=" ">>>=" "&=" "|=" "^=")))
 
 ; An arrow function's body: a block, or an expression it returns
 (def %p-arrow-body
@@ -625,7 +645,7 @@
                 (%p-arrow-body p params in))))
         (#t
           (let ((left (%p-conditional p in)))
-            (let ((op (let ((t (%p-peek p))) (if (eq? (%t-tag t) (lit punct)) (List find (fn (_ o) (str=? o (%t-text t))) %js-assign-ops) ()))))
+            (let ((op (let ((t (%p-peek p))) (if (if (eq? (%t-tag t) (lit punct)) (%js-assign-ops has? (%t-text t)) #f) (%t-text t) ()))))
               (if (null? op) left
                 (if (if (str=? op "=") (if (eq? (first left) (lit array)) #t (eq? (first left) (lit object))) #f)
                   (let ((pattern (%p-to-pattern p left)))
