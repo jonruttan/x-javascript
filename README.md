@@ -40,7 +40,8 @@ Of ES2015 so far:
   computed keys, nesting.
 - **Classes.** Declarations and expressions, `extends` (a built-in
   among them, or `null`), `super` calls and `super` properties,
-  accessors, static and computed members.
+  accessors, static and computed members; `new.target` in a constructor,
+  a plain function and the arrows inside them.
 - **Iteration.** `Symbol`, with `Symbol.iterator` and
   `Symbol.toStringTag`; the iteration protocol under `for-of`, spread
   and array patterns, an iterator left early closed through its
@@ -92,7 +93,11 @@ Of ES2015 so far:
   `lastIndex`, the flag and `source` accessors, `toString`, the g, i, m,
   u and y flags, run by a backtracking matcher of its own, and the
   `Symbol.match`, `Symbol.replace`, `Symbol.search` and `Symbol.split`
-  methods String's `match`, `replace`, `search` and `split` ask), `parseInt`,
+  methods String's `match`, `replace`, `search` and `split` ask), `Date`
+  with every ES2015 method and Annex B's `getYear`, `setYear` and
+  `toGMTString` (local time in the C library's zone, so TZ chooses it;
+  `Date.parse` reading the ISO form and the forms `toString` and
+  `toUTCString` write), `parseInt`,
   `parseFloat`, `isNaN`, `isFinite`.
 - **console.** `log`, `info`, `debug`, `error` and `warn`, formatting as
   node's `util.format` and `util.inspect` do with their defaults: depth
@@ -110,6 +115,9 @@ Where it differs from node:
   prints `Uncaught RangeError: bad` on standard error, and the run exits
   with status 1.  So does a promise left rejected without a handler once
   the jobs have run.
+- **Dates** write the zone's abbreviation where node writes its long
+  name, `GMT-0500 (EST)` for `GMT-0500 (Eastern Standard Time)`; the
+  locale forms, `toLocaleString` and the rest, are the plain ones.
 - **Error messages** that quote the source text, as V8's `x is not
   iterable`, name the value's kind in its place.
 
@@ -133,6 +141,7 @@ Where it differs from node:
       reflect.x    the Reflect object
       pattern.x    RegExp patterns: their grammar and matcher
       regexp.x     the RegExp object
+      date.x       Date and the time values
       promise.x    Promise and the job queue
       json.x       JSON.parse and JSON.stringify
       console.x    console, util.format and util.inspect

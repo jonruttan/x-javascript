@@ -107,6 +107,8 @@
                        (self (rest names))))))))
       (try (if (eq? hint (lit string)) (list %js-key-toString %js-key-valueOf) (list %js-key-valueOf %js-key-toString))))))
 
+(def javascript-ordinary-to-primitive %js-ordinary-to-primitive)
+
 ; The TypeError for calling V, which cannot be called, named as V8 names
 ; it: its type, then a primitive's value
 (def javascript-throw-not-callable
@@ -517,7 +519,7 @@
 
 (provide javascript/runtime
   javascript-boolean? javascript-typeof javascript-truthy?
-  javascript-to-primitive javascript-to-number javascript-to-string javascript-to-object javascript-string-object-own! javascript-to-key
+  javascript-to-primitive javascript-ordinary-to-primitive javascript-to-number javascript-to-string javascript-to-object javascript-string-object-own! javascript-to-key
   javascript-to-property-key javascript-to-integer javascript-to-uint32 javascript-to-int32 javascript-string->number
   javascript-get javascript-get-method javascript-throw-not-callable javascript-put! javascript-delete! javascript-in
   javascript-instanceof javascript-ordinary-has-instance javascript-key->text
