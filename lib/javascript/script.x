@@ -27,6 +27,7 @@
 (import javascript/collections)
 (import javascript/reflect)
 (import javascript/regexp)
+(import javascript/date)
 (import javascript/promise javascript-run-jobs)
 (import javascript/json)
 (import javascript/console javascript-inspect)

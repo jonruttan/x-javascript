@@ -50,7 +50,7 @@
 (import javascript/object javascript-call javascript-call-named javascript-construct javascript-constructor? javascript-object? javascript-proto javascript-define! javascript-object-get)
 (import javascript/number javascript-add javascript-sub)
 (import javascript/realm
-  javascript-global-object javascript-object-new javascript-make-function javascript-hole javascript-array-of
+  javascript-global-object javascript-object-new javascript-make-function javascript-make-function-nt javascript-hole javascript-array-of
   javascript-arguments-of javascript-tdz javascript-tdz-check javascript-global-get javascript-global-typeof-value javascript-global-put!
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical! javascript-global-initialize!
   javascript-init! javascript-init-accessor! javascript-for-in-keys javascript-for-in-live? javascript-template javascript-template-object
@@ -163,6 +163,17 @@
         (if (%c-fn-arrow? x) (if (self (%c-fn-params x)) #t (self (%c-fn-body x))) #f))
       ((not (pair? x)) #f)
       ((if (eq? (first x) (lit id)) (if (str? (first (rest x))) (str=? (first (rest x)) "arguments") #f) #f) #t)
+      (#t (List any? self x)))))
+
+; Whether X, a function's body or part of one, reads new.target: the
+; arrows in it read their enclosing function's
+(def %c-uses-new-target?
+  (fn (self x)
+    (match
+      ((Vector vector? x)
+        (if (%c-fn-arrow? x) (if (self (%c-fn-params x)) #t (self (%c-fn-body x))) #f))
+      ((not (pair? x)) #f)
+      ((eq? (first x) (lit new-target)) #t)
       (#t (List any? self x)))))
 
 (def %c-may-jump? (fn (_ s) (%c-holds? s (list (lit return) (lit break) (lit continue)) #f)))
@@ -490,6 +501,7 @@
         ((eq? kind (lit str)) (%c-lit (first (rest e))))
         ((eq? kind (lit id)) (%c-ref c (first (rest e))))
         ((eq? kind (lit this)) (%c-this c))
+        ((eq? kind (lit new-target)) (lit %js-nt))
         ((eq? kind (lit super)) (%c-fail "'super' keyword unexpected here"))
         ((eq? kind (lit cover-default)) (%c-fail "Invalid shorthand property initializer"))
         ((eq? kind (lit class))
@@ -651,6 +663,7 @@
       (let ((strict (%c-fn-strict? f)))
         (let ((param-frame (List map (fn (_ n) (pair n (lit param))) (%c-param-names params)))
               (uses-args (if arrow #f (%c-uses-arguments? body)))
+              (uses-nt (if arrow #f (if (%c-uses-new-target? params) #t (%c-uses-new-target? body))))
               (vars (List uniq (List reject (fn (_ n) (List any? (fn (_ p) (str=? p n)) (%c-param-names params))) (%c-var-names body))))
               (lexical (%c-lexical-names body))
               (fns (%c-function-decls body)))
@@ -663,12 +676,19 @@
                            ; an arrow's super and this are the enclosing function's
                            (if arrow (%c-home c) (if (null? mode) () (first (rest mode))))
                            (if arrow (%c-derived? c) (if (null? mode) #f (eq? (first mode) (lit derived))))))
-                  (constructs (if (null? mode) #f (not (eq? (first mode) (lit method))))))
+                  (constructs (if (null? mode) #f (not (eq? (first mode) (lit method)))))
+                  ; a plain function reading new.target takes it after its arguments
+                  (takes-nt (if uses-nt (if (null? mode) (not (%c-fn-generator? f)) #f) #f)))
               (let ((call
                       (list (lit fn)
                         (List append (list (lit _) (if arrow (lit %js-arrow-this) (lit %js-this)) (lit %js-args))
-                          (if constructs (list (lit %js-nt)) ()))
+                          (if (if constructs #t takes-nt) (list (lit %js-nt)) ()))
                         (pair (lit do)
+                          (List append
+                            ; a method or a generator reads new.target as undefined
+                            (if (if uses-nt (not (if constructs #t takes-nt)) #f)
+                              (list (list (lit def) (lit %js-nt) %c-undefined))
+                              ())
                           (List append
                             (if (if arrow #f (not strict))
                               ; a sloppy function's this is the global object for undefined or null (9.2.1.2)
@@ -685,10 +705,14 @@
                                               ((if (null? mode) #f (eq? (first mode) (lit derived)))
                                                 (list (lit let) (list (list (lit %js-c) (%c-stmts inner body ())))
                                                   (list js-derived-result (lit %js-c) (lit %js-this))))
-                                              (#t (list js-return-value (%c-stmts inner body ())))))))))))))))
-                (let ((make (%c-make-function f
+                                              (#t (list js-return-value (%c-stmts inner body ()))))))))))))))))
+                (let ((make (if takes-nt
+                              (list javascript-make-function-nt
+                                (%c-lit (if (null? name) (if (null? given) "" given) (javascript-string-of-utf8 name)))
+                                (%c-expected-args params) call)
+                              (%c-make-function f
                               (%c-lit (if (null? name) (if (null? given) "" given) (javascript-string-of-utf8 name)))
-                              (%c-lit (if arrow (lit arrow) (lit normal))) call)))
+                              (%c-lit (if arrow (lit arrow) (lit normal))) call))))
                   (match
                     ((not (null? mode)) call)
                     ((null? callee-frame) make)

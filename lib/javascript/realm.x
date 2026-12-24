@@ -109,6 +109,20 @@
           (javascript-define! f %js-key-prototype proto 1)))
       f)))
 
+; (javascript-make-function-nt NAME LENGTH BODY) -- a normal function
+; object whose body reads new.target: BODY takes this, the arguments and
+; the new target, undefined when called
+(def javascript-make-function-nt
+  (fn (_ name length body)
+    (let ((f (javascript-make-function name length (lit normal) (fn (_ this args) (body this args javascript-undefined)))))
+      (javascript-construct-slot-set! f
+        (fn (_ args nt)
+          (let ((proto (javascript-get nt %js-key-prototype)))
+            (let ((o (javascript-object-make (lit Object) (if (javascript-object? proto) proto javascript-object-prototype))))
+              (let ((r (body o args nt)))
+                (if (javascript-object? r) r o))))))
+      f)))
+
 ; --- arrays --------------------------------------------------------------------
 
 (def javascript-array-prototype (javascript-object-make (lit Array) javascript-object-prototype))
@@ -364,7 +378,7 @@
 
 (provide javascript/realm
   javascript-flags-method javascript-object-prototype javascript-function-prototype javascript-global-object
-  javascript-object-new javascript-native javascript-method! javascript-make-function
+  javascript-object-new javascript-native javascript-method! javascript-make-function javascript-make-function-nt
   javascript-array-prototype javascript-hole javascript-array-of javascript-array-list javascript-arguments-of
   javascript-tdz javascript-tdz-check javascript-global-get javascript-global-typeof-value javascript-global-put!
   javascript-global-delete! javascript-global-var! javascript-global-function! javascript-global-lexical!

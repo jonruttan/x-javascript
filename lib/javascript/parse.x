@@ -468,12 +468,28 @@
         (let ((t (%p-advance! p))) (self p (list (lit tagged) e (%p-template p t)) calls)))
       (#t e))))
 
-; new F(args), F a member expression; new F with no arguments
+; new F(args), F a member expression; new F with no arguments; new.target
+; (12.3.8), only in a function an arrow is not
 (def %p-new
   (fn (self p)
     (%p-expect-name! p "new")
+    (if (%p-eat-punct! p ".")
+      (do (unless (%p-name? p "target") (%p-unexpected p))
+          (unless (%p-new-target-allowed? (%p-flags p)) (%p-fail p "new.target expression is not allowed here"))
+          (%p-advance! p)
+          (list (lit new-target)))
     (let ((callee (if (%p-name? p "new") (self p) (%p-suffixes p (%p-primary p) #f))))
-      (list (lit new) callee (if (%p-punct? p "(") (%p-arguments p) ())))))
+      (list (lit new) callee (if (%p-punct? p "(") (%p-arguments p) ()))))))
+
+; Whether FLAGS hold a function an arrow is not: an arrow's body is
+; flagged function then arrow
+(def %p-new-target-allowed?
+  (fn (self flags)
+    (match
+      ((null? flags) #f)
+      ((eq? (first flags) (lit function))
+        (if (if (null? (rest flags)) #f (eq? (first (rest flags)) (lit arrow))) (self (rest (rest flags))) #t))
+      (#t (self (rest flags))))))
 
 (def %p-lhs
   (fn (_ p)
@@ -608,9 +624,9 @@
   (fn (_ p params in)
     (%p-expect! p "=>")
     (if (%p-punct? p "{")
-      (list (lit function) (%p-function-body p () params #t #f))
+      (list (lit function) (%p-with-flag p (lit arrow) (fn (_) (%p-function-body p () params #t #f))))
       (list (lit function)
-        (Vector of () params (list (list (lit return) (%p-with-flag p (lit function) (fn (_) (%p-assignment p in))))) #t (%p-strict? p) #f)))))
+        (Vector of () params (list (list (lit return) (%p-with-flag p (lit arrow) (fn (_) (%p-with-flag p (lit function) (fn (_) (%p-assignment p in))))))) #t (%p-strict? p) #f)))))
 
 ; yield, yield EXPR or yield* EXPR (14.4): EXPR left out before a token
 ; that cannot start one or after a line break
