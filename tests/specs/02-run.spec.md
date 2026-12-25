@@ -175,6 +175,24 @@ undefined
 3 0
 ```
 
+### arguments in a parameter's default: the function's own, an arrow's its function's, and a parameter of that name in its place
+
+```x
+(%js "function f1(a = arguments.length, b = arguments[0]) { return [a, b]; }\nconsole.log(f1(), f1(undefined, undefined, 3), f1(7));\nfunction f2(a = () => arguments[1]) { return a(); }\nconsole.log(f2(undefined, \"second\"));\nfunction f3({ n = arguments.length } = {}, [m = arguments[2]] = []) { return [n, m, arguments.length]; }\nconsole.log(f3(undefined, undefined, \"third\"));\nclass K1 { constructor(a = arguments.length) { this.a = a; } m(a = arguments.length) { return a; } }\nconsole.log(new K1(undefined, 1).a, new K1().m(undefined, 1, 2));\nfunction* g1(a = arguments.length) { yield a; yield arguments.length; }\nconsole.log([...g1(undefined, 5)]);\nfunction f4() { return ((a = arguments[0]) => a)(); }\nconsole.log(f4(\"outer\"));\nfunction f5(a = 1) { a = 2; return [a, arguments[0], arguments.length]; }\nconsole.log(f5(), f5(9));\nfunction f6(arguments) { return arguments; }\nconsole.log(f6(4), f6());\nfunction f7(a = arguments, b = a.length) { return b; }\nconsole.log(f7(undefined, undefined), f7.length);")
+```
+---
+```output
+[ 0, undefined ] [ 3, undefined ] [ 7, 7 ]
+second
+[ 3, 'third', 3 ]
+2 3
+[ 2, 2 ]
+outer
+[ 2, undefined, 0 ] [ 2, 9, 1 ]
+4 undefined
+2 0
+```
+
 ### this in sloppy and strict functions
 
 ```x
