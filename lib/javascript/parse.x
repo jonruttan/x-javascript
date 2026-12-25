@@ -757,10 +757,12 @@
           (Vector set! 3 saved p)
           (Vector of name params body arrow strict gen))))))
 
+; ( params ) { body } of a function: a default in the parameters is the
+; function's code, as its body is
 (set! %p-function-rest
   (fn (_ p name arrow gen)
     (%p-expect! p "(")
-    (let ((params (%p-params p)))
+    (let ((params (%p-with-flag p (lit function) (fn (_) (%p-params p)))))
       (%p-function-body p name params arrow gen))))
 
 ; A class after its keyword (14.5): (NAME HERITAGE MEMBERS), NAME and

@@ -23,6 +23,22 @@ true
 undefined
 ```
 
+### new.target in a parameter's default: the function's own, its arrow's and its pattern's, undefined in a method or a generator
+
+```x
+(%js "function f(a = new.target) { return a; }\nfunction G(a = new.target) { this.t = a; }\nconsole.log(f(), f(1), new G().t === G, new G(2).t);\nfunction H({ t = new.target } = {}, [u] = [new.target]) { this.r = t === H && u === H; }\nconsole.log(new H().r);\nfunction K(a = () => new.target) { this.t = a(); }\nconsole.log(new K().t === K);\nclass P { constructor(a = new.target.name) { this.n = a; } m(a = new.target) { return a; } set s(v = new.target) { this.v = v; } }\nclass Q extends P {}\nconsole.log(new P().n, new Q().n, new P().m());\nfunction* gen(a = new.target) { yield a; }\nconsole.log(gen().next().value, { m(a = new.target) { return a; } }.m());\nfunction L() { return ((a = new.target) => a)(); }\nconsole.log(L(), typeof new L());\nconsole.log(Reflect.construct(G, [], P).t === P, f.length, G.length);")
+```
+---
+```output
+undefined 1 true 2
+true
+true
+P Q undefined
+undefined undefined
+undefined function
+true 0 0
+```
+
 ### Date in UTC: the constructor's fields, Date.UTC, the range's ends, toISOString, toUTCString and toJSON
 
 ```x
@@ -79,16 +95,20 @@ Thu Mar 05 2026 00:00:00 GMT-0500
 Thu Dec 31 -0002 19:03:58 GMT-0456 69 946684800000
 ```
 
-### new.target outside a function, or in an arrow outside one, is a SyntaxError
+### new.target outside a function, or in an arrow outside one or its parameters, is a SyntaxError
 
 ```x
 (%js "new.target")
 (%js "var f = () => new.target;")
+(%js "var f = (a = new.target) => a;")
+(%js "function f(a = new.target) {} new.target")
 (%js "function g() { return () => new.target; } console.log(typeof g()());")
 ```
 ---
 ```output
 Uncaught SyntaxError: new.target expression is not allowed here (1:5)
 Uncaught SyntaxError: new.target expression is not allowed here (1:19)
+Uncaught SyntaxError: new.target expression is not allowed here (1:18)
+Uncaught SyntaxError: new.target expression is not allowed here (1:35)
 undefined
 ```
