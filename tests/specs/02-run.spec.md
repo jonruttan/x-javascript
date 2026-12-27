@@ -128,6 +128,26 @@ cleanup
 try
 ```
 
+### an empty catch still catches, and an empty finally is one, in functions and generators
+
+```x
+(%js "function t1() { try { throw 1; } catch (e) { } return \"after\"; }\nconsole.log(t1());\nfunction t2() { try { null.x; } catch ({ message }) { } finally { console.log(\"finally\"); } return \"done\"; }\nconsole.log(t2());\nfunction t3() { try { return \"kept\"; } finally { } }\nconsole.log(t3());\nfunction t4() { try { throw \"out\"; } finally { } }\ntry { t4(); } catch (e) { console.log(\"caught\", e); }\ntry { } finally { }\ntry { } catch (e) { }\ntry { throw 1; } catch (e) { ; }\nfunction t5() { for (var i = 0, n = 0; i < 3; i++) { try { if (i === 1) throw i; n += 10; } catch (e) { } } return n; }\nconsole.log(t5());\nfunction t6() { try { try { throw \"inner\"; } catch (e) { } throw \"outer\"; } catch (e) { return e; } }\nconsole.log(t6());\nfunction* g1() { try { yield 1; throw 2; } catch (e) { } yield 3; try { yield 4; } finally { } }\nconsole.log([...g1()]);\nvar g2 = g1(); g2.next(); console.log(g2.throw(new Error(\"x\")), g2.return(9), g2.next());\nfunction* g3() { try { yield 1; } finally { } }\nvar g4 = g3(); g4.next(); try { g4.throw(\"through\"); } catch (e) { console.log(\"caught\", e); }\nnew Promise((r, j) => j(5)).catch(e => { try { throw e; } catch (x) { } return \"settled\"; }).then(v => console.log(v));")
+```
+---
+```output
+after
+finally
+done
+kept
+caught out
+20
+outer
+[ 1, 3, 4 ]
+{ value: 3, done: false } { value: 9, done: true } { value: undefined, done: true }
+caught through
+settled
+```
+
 ### the completion value of a Script
 
 ```x
