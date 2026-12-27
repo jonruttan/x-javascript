@@ -30,7 +30,7 @@
   javascript-symbol-description javascript-class javascript-proto javascript-internal javascript-callable?
   javascript-own javascript-own-keys javascript-data? javascript-prop-value javascript-prop-getter javascript-prop-setter
   javascript-prop-enumerable? javascript-array-index javascript-key->string javascript-define! javascript-call
-  javascript-throw-type)
+  javascript-throw-type javascript-proxy? javascript-proxy-target javascript-proxy-handler)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-number javascript-to-integer javascript-instanceof)
 (import javascript/realm javascript-global-object javascript-object-new javascript-method! javascript-flags-method javascript-class-constructor?)
 (import javascript/collections javascript-collection javascript-collection-entries javascript-collection-iterator
@@ -248,8 +248,14 @@
 (def %i-array-like? (fn (_ o) (let ((c (javascript-class o))) (if (eq? c (lit Array)) #t (eq? c (lit Arguments))))))
 
 (def %i-value
-  (fn (_ ctx v level)
-    (if (javascript-object? v) (%i-object ctx v level) (%i-primitive ctx v))))
+  (fn (self ctx v level)
+    (match
+      ((not (javascript-object? v)) (%i-primitive ctx v))
+      ; formatProxy: the target shown, no trap asked
+      ((javascript-proxy? v)
+        (if (null? (javascript-proxy-handler v)) "<Revoked Proxy>"
+          (Str8 append "Proxy(" (self ctx (javascript-proxy-target v) level) ")")))
+      (#t (%i-object ctx v level)))))
 
 (def %i-object
   (fn (_ ctx o level)

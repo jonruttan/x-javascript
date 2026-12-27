@@ -17,17 +17,16 @@
 (import x/type/str)
 (import x/core/doors int- int< int= str->sym)
 (import javascript/object
-  javascript-undefined javascript-null javascript-object? javascript-object-make javascript-proto javascript-proto-set!
+  javascript-undefined javascript-null javascript-object? javascript-object-make javascript-proto javascript-set-prototype!
   javascript-extensible? javascript-prevent-extensions! javascript-own-keys javascript-key->string
   javascript-object-get javascript-object-set! javascript-object-has? javascript-object-delete!
   javascript-call javascript-construct javascript-callable? javascript-constructor?
   javascript-throw-type javascript-define! javascript-symbol-to-string-tag)
-(import javascript/runtime javascript-to-key javascript-typeof)
+(import javascript/runtime javascript-to-key javascript-typeof javascript-show)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-method! javascript-array-of
   javascript-array-list)
 (import javascript/builtins javascript-define-property! javascript-descriptor-of)
-(import javascript/collections javascript-show)
 
 (def %r-arg (fn (self args i) (if (null? args) javascript-undefined (if (int= i 0) (first args) (self (rest args) (int- i 1))))))
 
@@ -73,23 +72,15 @@
     (javascript-array-of (List map (fn (_ k) (if (symbol? k) (javascript-key->string k) k)) (javascript-own-keys target)))))
 (%r-method! "getPrototypeOf" 1 (fn (_ target args) (javascript-proto target)))
 (%r-method! "isExtensible" 1 (fn (_ target args) (javascript-extensible? target)))
-(%r-method! "preventExtensions" 1 (fn (_ target args) (javascript-prevent-extensions! target) #t))
+(%r-method! "preventExtensions" 1 (fn (_ target args) (javascript-prevent-extensions! target)))
 
-; OrdinarySetPrototypeOf (9.1.2): #f when TARGET is not extensible or when
-; PROTO has TARGET among its prototypes
 (%r-method! "setPrototypeOf" 2
   (fn (_ target args)
     (let ((proto (%r-arg args 0)))
       (unless (if (javascript-object? proto) #t (eq? proto javascript-null))
         (javascript-throw-type
           (Str8 append "Object prototype may only be an Object or null: " (javascript-show proto))))
-      (match
-        ((same? proto (javascript-proto target)) #t)
-        ((not (javascript-extensible? target)) #f)
-        ((let ((cycle? (fn (self p) (if (eq? p javascript-null) #f (if (same? p target) #t (self (javascript-proto p)))))))
-           (cycle? proto))
-          #f)
-        (#t (do (javascript-proto-set! target proto) #t))))))
+      (javascript-set-prototype! target proto))))
 
 ; What V8 says a value is that apply was called on
 (def %r-kind

@@ -23,7 +23,7 @@
 (import javascript/number
   javascript-int? javascript-number? javascript-canon javascript-nan javascript-nan? javascript-infinity
   javascript-minus-infinity javascript-minus-zero javascript-finite? javascript-minus-zero? javascript-add javascript-mul
-  javascript-negate javascript-number->string javascript-num<
+  javascript-negate javascript-number->string javascript-num< javascript-num=
   javascript-rounded-digits javascript-precise-digits javascript-shortest-digits javascript-radix-string)
 (import javascript/object
   javascript-undefined javascript-null javascript-undefined? javascript-nullish? javascript-object? javascript-symbol-to-string-tag
@@ -35,14 +35,15 @@
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-throw-range javascript-key->string
   javascript-flags-all javascript-data? javascript-prop-value javascript-prop-getter javascript-prop-setter javascript-prop-flags
   javascript-prop-enumerable? javascript-prop-writable? javascript-prop-configurable? javascript-prop-flags-set!
-  javascript-own javascript-define! javascript-define-accessor! javascript-own-keys
-  javascript-extensible? javascript-prevent-extensions! javascript-array-set-length!
+  javascript-own javascript-own-enumerable? javascript-define! javascript-define-accessor! javascript-own-keys
+  javascript-proxy? javascript-proxy-target javascript-proxy-method javascript-array?
+  javascript-extensible? javascript-prevent-extensions! javascript-set-prototype! javascript-array-set-length!
   javascript-call javascript-construct javascript-object-has? javascript-object-delete!)
 (import javascript/runtime
   javascript-boolean? javascript-truthy? javascript-to-number javascript-to-string javascript-to-object javascript-to-key
   javascript-to-integer javascript-to-int32 javascript-to-uint32 javascript-string->number javascript-get javascript-put! javascript-strict-equal?
   javascript-same-value? javascript-string-object-own! javascript-throw-not-callable
-  javascript-key->text javascript-get-method javascript-ordinary-has-instance)
+  javascript-key->text javascript-show javascript-refusal javascript-get-method javascript-ordinary-has-instance)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-function-prototype javascript-global-object
   javascript-object-new javascript-native javascript-method! javascript-array-prototype javascript-array-of javascript-array-list)
@@ -158,11 +159,12 @@
       ((eq? this javascript-null) "[object Null]")
       (#t (let ((o (javascript-to-object this)))
             (let ((class (javascript-class o))
+                  (array (javascript-array? o))
                   ; a String under Symbol.toStringTag is the tag
                   (tag (javascript-get o javascript-symbol-to-string-tag)))
               (Str8 append "[object "
                 (match ((javascript-string? tag) (javascript-string->utf8 tag))
-                       ((eq? class (lit Array)) "Array") ((eq? class (lit Function)) "Function")
+                       (array "Array") ((javascript-callable? o) "Function")
                        ((eq? class (lit Error)) "Error") ((eq? class (lit Boolean)) "Boolean")
                        ((eq? class (lit Number)) "Number") ((eq? class (lit String)) "String")
                        ((eq? class (lit Arguments)) "Arguments") ((eq? class (lit Date)) "Date")
@@ -175,19 +177,28 @@
 (javascript-method! %b-object "getPrototypeOf" 1
   (fn (_ this args) (javascript-proto (javascript-to-object (%b-arg args 0)))))
 
+(def %b-check-proto
+  (fn (_ p)
+    (unless (if (javascript-object? p) #t (eq? p javascript-null))
+      (javascript-throw-type (Str8 append "Object prototype may only be an Object or null: " (javascript-show p))))))
+
 (javascript-method! %b-object "setPrototypeOf" 2
   (fn (_ this args)
     (let ((o (%b-arg args 0)) (p (%b-arg args 1)))
-      (unless (if (javascript-object? p) #t (eq? p javascript-null))
-        (javascript-throw-type "Object prototype may only be an Object or null"))
-      (when (javascript-object? o) (javascript-proto-set! o p))
+      (when (javascript-nullish? o) (javascript-throw-type "Object.setPrototypeOf called on null or undefined"))
+      (%b-check-proto p)
+      (when (javascript-object? o)
+        (unless (javascript-set-prototype! o p)
+          (javascript-throw-type
+            (javascript-refusal o "setPrototypeOf" (%b-key "undefined")
+              (if (javascript-extensible? o) "Cyclic __proto__ value" (Str8 append (javascript-show o) " is not extensible"))))))
       o)))
 
 ; The own enumerable String keys of O, as Strings
 (def %b-enumerable-names
   (fn (_ o)
     (List map javascript-key->string
-      (List filter (fn (_ k) (if (symbol? k) (javascript-prop-enumerable? (javascript-own o k)) #f)) (javascript-own-keys o)))))
+      (List filter (fn (_ k) (if (symbol? k) (javascript-own-enumerable? o k) #f)) (javascript-own-keys o)))))
 
 (javascript-method! %b-object "keys" 1
   (fn (_ this args) (javascript-array-of (%b-enumerable-names (javascript-to-object (%b-arg args 0))))))
@@ -197,75 +208,182 @@
     (let ((o (javascript-to-object (%b-arg args 0))))
       (javascript-array-of (List map javascript-key->string (List filter symbol? (javascript-own-keys o)))))))
 
-; The fields of a descriptor given O's own KEY, OLD what it was or nil
-(def %b-define-fields!
-  (fn (_ o k old value writable get set enumerable configurable)
-    (let ((bit (fn (_ v b old-bit) (if (null? v) old-bit (if (javascript-truthy? v) b 0)))))
-      (let ((old-flags (if (null? old) 0 (javascript-prop-flags old))))
-        (let ((e (bit enumerable 2 (int& old-flags 2))) (c (bit configurable 4 (int& old-flags 4))))
-          (if (if (null? get) (null? set) #f)
-            (javascript-define! o k
-              (if (null? value) (if (if (null? old) #f (javascript-data? old)) (javascript-prop-value old) javascript-undefined) value)
-              (int+ (bit writable 1 (if (if (null? old) #f (javascript-data? old)) (int& old-flags 1) 0)) (int+ e c)))
-            (do (when (if (not (null? get)) (if (javascript-undefined? get) #f (not (javascript-callable? get))) #f)
-                  (javascript-throw-type "Getter must be a function"))
-                (when (if (not (null? set)) (if (javascript-undefined? set) #f (not (javascript-callable? set))) #f)
-                  (javascript-throw-type "Setter must be a function"))
-                (javascript-define-accessor! o k (if (null? get) javascript-undefined get) (if (null? set) javascript-undefined set) (int+ e c)))))))))
+; A Property Descriptor (6.2.4) is its fields, each nil when absent:
+; #(VALUE WRITABLE GET SET ENUMERABLE CONFIGURABLE)
+(def %b-value (fn (_ d) (Vector ref 0 d)))
+(def %b-writable (fn (_ d) (Vector ref 1 d)))
+(def %b-get (fn (_ d) (Vector ref 2 d)))
+(def %b-set (fn (_ d) (Vector ref 3 d)))
+(def %b-enumerable (fn (_ d) (Vector ref 4 d)))
+(def %b-configurable (fn (_ d) (Vector ref 5 d)))
+(def %b-data-fields? (fn (_ d) (if (null? (%b-value d)) (not (null? (%b-writable d))) #t)))
+(def %b-accessor-fields? (fn (_ d) (if (null? (%b-get d)) (not (null? (%b-set d))) #t)))
 
-; ToPropertyDescriptor (6.2.4.5) applied to O's own KEY, as DefineOwnProperty
-; does for an ordinary object: absent fields keep what the property had.
-; #t when it is defined; when O refuses it, a TypeError if STRICT, else #f.
-(def %b-define-from-descriptor!
-  (fn (_ o k desc strict)
+; ToPropertyDescriptor (6.2.4.5)
+(def javascript-to-descriptor
+  (fn (_ desc)
     (unless (javascript-object? desc)
-      (javascript-throw-type (Str8 append "Property description must be an object: " (javascript-string->utf8 (javascript-to-string desc)))))
-    (let ((field (fn (_ name) (let ((key (%b-key name))) (if (javascript-object-has? desc key) (javascript-get desc key) ())))))
-      (let ((value (field "value")) (writable (field "writable")) (get (field "get")) (set (field "set"))
-            (enumerable (field "enumerable")) (configurable (field "configurable"))
-            (old (javascript-own o k)))
+      (javascript-throw-type (Str8 append "Property description must be an object: " (javascript-show desc))))
+    (let ((d (Vector of () () () () () ())))
+      (let ((field (fn (_ name i of)
+                     (let ((key (%b-key name)))
+                       (when (javascript-object-has? desc key) (Vector set! i (of (javascript-get desc key)) d)))))
+            (as-is (fn (_ v) v))
+            (function (fn (_ what)
+                        (fn (_ v)
+                          (unless (if (javascript-undefined? v) #t (javascript-callable? v))
+                            (javascript-throw-type (Str8 append what " must be a function: " (javascript-show v))))
+                          v))))
+        (field "enumerable" 4 javascript-truthy?)
+        (field "configurable" 5 javascript-truthy?)
+        (field "value" 0 as-is)
+        (field "writable" 1 javascript-truthy?)
+        (field "get" 2 (function "Getter"))
+        (field "set" 3 (function "Setter"))
+        (when (if (%b-data-fields? d) (%b-accessor-fields? d) #f)
+          (javascript-throw-type
+            (Str8 append "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, "
+              (javascript-show desc))))
+        d))))
+
+; The descriptor of PROP, a property as javascript-own answers one
+(def javascript-prop-descriptor
+  (fn (_ p)
+    (let ((flags (javascript-prop-flags p)))
+      (if (javascript-data? p)
+        (Vector of (javascript-prop-value p) (%b-bit? flags 1) () () (%b-bit? flags 2) (%b-bit? flags 4))
+        (Vector of () () (javascript-prop-getter p) (javascript-prop-setter p) (%b-bit? flags 2) (%b-bit? flags 4))))))
+
+; The property D makes where OLD was, or where there was none when OLD is
+; nil: a field D leaves out is OLD's when OLD is of D's kind, else the
+; default (6.2.4.6)
+(def javascript-descriptor-prop
+  (fn (_ d old)
+    (let ((or-else (fn (_ v default) (if (null? v) default v)))
+          (bit (fn (_ v b) (if (null? v) (if (null? old) 0 (int& (javascript-prop-flags old) b)) (if v b 0)))))
+      (let ((flags (int+ (bit (%b-enumerable d) 2) (bit (%b-configurable d) 4)))
+            (old-data (if (null? old) #f (javascript-data? old))))
+        (if (if (%b-accessor-fields? d) #t (if (%b-data-fields? d) #f (if (null? old) #f (not old-data))))
+          (let ((kept (if (null? old) #f (not old-data))))
+            (Vector of
+              (or-else (%b-get d) (if kept (javascript-prop-getter old) javascript-undefined))
+              (or-else (%b-set d) (if kept (javascript-prop-setter old) javascript-undefined))
+              flags))
+          (Vector of
+            (or-else (%b-value d) (if old-data (javascript-prop-value old) javascript-undefined))
+            (int+ (if (if (null? (%b-writable d)) (not old-data) #f) 0 (bit (%b-writable d) 1)) flags)))))))
+
+; ValidateAndApplyPropertyDescriptor's test (9.1.6.3): may D be applied to
+; OLD, or added, when OLD is nil, to an object EXTENSIBLE or not?
+(def javascript-descriptor-fits?
+  (fn (_ extensible d old)
+    (match
+      ((null? old) extensible)
+      ((javascript-prop-configurable? old) #t)
+      ((eq? (%b-configurable d) #t) #f)
+      ((if (null? (%b-enumerable d)) #f (not (eq? (%b-enumerable d) (javascript-prop-enumerable? old)))) #f)
+      ((%b-data-fields? d)
         (match
-          ((if (null? old) (not (javascript-extensible? o)) #f)
-            (if strict
-              (javascript-throw-type (Str8 append "Cannot define property " (javascript-string->utf8 (javascript-key->text k)) ", object is not extensible"))
-              #f))
-          ((not (if (null? old) #t (%b-bit? (javascript-prop-flags old) 4)))
-            (if strict
-              (javascript-throw-type (Str8 append "Cannot redefine property: " (javascript-string->utf8 (javascript-key->text k))))
-              #f))
-          (#t (do (%b-define-fields! o k old value writable get set enumerable configurable) #t)))))))
+          ((not (javascript-data? old)) #f)
+          ((javascript-prop-writable? old) #t)
+          ((eq? (%b-writable d) #t) #f)
+          (#t (if (null? (%b-value d)) #t (javascript-same-value? (%b-value d) (javascript-prop-value old))))))
+      ((%b-accessor-fields? d)
+        (if (javascript-data? old) #f
+          (if (if (null? (%b-get d)) #t (eq? (%b-get d) (javascript-prop-getter old)))
+            (if (null? (%b-set d)) #t (eq? (%b-set d) (javascript-prop-setter old)))
+            #f)))
+      (#t #t))))
+
+; An array's length defined by D (9.4.2.4): #f when it is refused
+(def %b-define-length!
+  (fn (_ a d)
+    (let ((old (javascript-own a (%b-key "length"))) (v (%b-value d)))
+      (let ((n (if (null? v) (javascript-prop-value old) (javascript-to-uint32 v))))
+        (unless (if (null? v) #t (javascript-num= n (javascript-to-number v)))
+          (javascript-throw-range "Invalid array length"))
+        (unless (null? v) (Vector set! 0 n d))
+        (if (javascript-descriptor-fits? #t d old)
+          (do (javascript-array-set-length! a n)
+              (javascript-prop-flags-set! old (javascript-prop-flags (javascript-descriptor-prop d old)))
+              #t)
+          #f)))))
+
+; (javascript-define-own! O KEY D) -- [[DefineOwnProperty]] (9.1.6): #t when
+; D was applied, #f when O refused it
+(def javascript-define-own!
+  (fn (_ o k d)
+    (match
+      ((javascript-proxy? o) ((javascript-proxy-method (lit defineProperty)) o k d))
+      ((if (eq? (javascript-class o) (lit Array)) (eq? k (%b-key "length")) #f) (%b-define-length! o d))
+      (#t
+        (let ((old (javascript-own o k)))
+          (if (javascript-descriptor-fits? (javascript-extensible? o) d old)
+            (let ((p (javascript-descriptor-prop d old)))
+              (if (javascript-data? p)
+                (javascript-define! o k (javascript-prop-value p) (javascript-prop-flags p))
+                (javascript-define-accessor! o k (javascript-prop-getter p) (javascript-prop-setter p) (javascript-prop-flags p)))
+              #t)
+            #f))))))
+
+; The TypeError when O refuses to have its own KEY defined
+(def %b-throw-refused
+  (fn (_ o k)
+    (let ((name (javascript-string->utf8 (javascript-key->text k)))
+          (at (fn (self o) (if (javascript-proxy? o) (self (javascript-proxy-target o)) o))))
+      (javascript-throw-type
+        (javascript-refusal o "defineProperty" k
+          (if (null? (javascript-own (at o) k))
+            (Str8 append "Cannot define property " name ", object is not extensible")
+            (Str8 append "Cannot redefine property: " name)))))))
+
+; O's own KEY defined as the descriptor object DESC says: #t when it is;
+; when O refuses it, a TypeError if STRICT, else #f
+(def javascript-define-property!
+  (fn (_ o k desc strict)
+    (if (javascript-define-own! o k (javascript-to-descriptor desc)) #t
+      (if strict (%b-throw-refused o k) #f))))
+
+; (javascript-create-data! O KEY V) -- CreateDataPropertyOrThrow (7.3.6)
+(def javascript-create-data!
+  (fn (_ o k v)
+    (if (javascript-proxy? o)
+      (unless (javascript-define-own! o k (Vector of v #t () () #t #t)) (%b-throw-refused o k))
+      (javascript-define! o k v javascript-flags-all))))
 
 (javascript-method! %b-object "defineProperty" 3
   (fn (_ this args)
     (let ((o (%b-arg args 0)))
       (unless (javascript-object? o) (javascript-throw-type "Object.defineProperty called on non-object"))
-      (%b-define-from-descriptor! o (javascript-to-key (%b-arg args 1)) (%b-arg args 2) #t)
+      (javascript-define-property! o (javascript-to-key (%b-arg args 1)) (%b-arg args 2) #t)
       o)))
 
-; FromPropertyDescriptor (6.2.4.4) of O's own KEY: undefined when it has none
-(def %b-descriptor-of
+; FromPropertyDescriptor (6.2.4.4): an object with the fields D has
+(def javascript-from-descriptor
+  (fn (_ d)
+    (let ((o (javascript-object-new)))
+      (List fold
+        (fn (_ i name)
+          (let ((v (Vector ref i d)))
+            (unless (null? v) (javascript-define! o (%b-key name) v javascript-flags-all))
+            (int+ i 1)))
+        0 (list "value" "writable" "get" "set" "enumerable" "configurable"))
+      o)))
+
+; The descriptor object of O's own KEY: undefined when it has none
+(def javascript-descriptor-of
   (fn (_ o k)
     (let ((p (javascript-own o k)))
-      (if (null? p) javascript-undefined
-        (let ((d (javascript-object-new)) (flags (javascript-prop-flags p)))
-          (if (javascript-data? p)
-            (do (javascript-define! d (%b-key "value") (javascript-prop-value p) javascript-flags-all)
-                (javascript-define! d (%b-key "writable") (%b-bit? flags 1) javascript-flags-all))
-            (do (javascript-define! d (%b-key "get") (javascript-prop-getter p) javascript-flags-all)
-                (javascript-define! d (%b-key "set") (javascript-prop-setter p) javascript-flags-all)))
-          (javascript-define! d (%b-key "enumerable") (%b-bit? flags 2) javascript-flags-all)
-          (javascript-define! d (%b-key "configurable") (%b-bit? flags 4) javascript-flags-all)
-          d)))))
+      (if (null? p) javascript-undefined (javascript-from-descriptor (javascript-prop-descriptor p))))))
 
 (javascript-method! %b-object "getOwnPropertyDescriptor" 2
   (fn (_ this args)
-    (%b-descriptor-of (javascript-to-object (%b-arg args 0)) (javascript-to-key (%b-arg args 1)))))
+    (javascript-descriptor-of (javascript-to-object (%b-arg args 0)) (javascript-to-key (%b-arg args 1)))))
 
 (javascript-method! %b-object "create" 2
   (fn (_ this args)
     (let ((p (%b-arg args 0)))
-      (unless (if (javascript-object? p) #t (eq? p javascript-null))
-        (javascript-throw-type "Object prototype may only be an Object or null"))
+      (%b-check-proto p)
       (let ((o (javascript-object-make (lit Object) p)))
         (let ((props (%b-arg args 1)))
           (unless (javascript-undefined? props) (%b-define-properties! o props)))
@@ -276,9 +394,13 @@
 (def %b-define-properties!
   (fn (_ o props)
     (let ((ps (javascript-to-object props)))
-      (let ((descs (List map (fn (_ k) (pair k (javascript-get ps k)))
-                     (List filter (fn (_ k) (javascript-prop-enumerable? (javascript-own ps k))) (javascript-own-keys ps)))))
-        (List for-each (fn (_ d) (%b-define-from-descriptor! o (first d) (rest d) #t)) descs)))))
+      (let ((descs (List reverse
+                     (List fold
+                       (fn (_ acc k)
+                         (if (javascript-own-enumerable? ps k) (pair (pair k (javascript-to-descriptor (javascript-get ps k))) acc) acc))
+                       () (javascript-own-keys ps)))))
+        (List for-each (fn (_ d) 
+          (unless (javascript-define-own! o (first d) (rest d)) (%b-throw-refused o (first d)))) descs)))))
 
 (javascript-method! %b-object "defineProperties" 2
   (fn (_ this args)
@@ -305,15 +427,19 @@
             (let ((from (javascript-to-object source)))
               (List for-each
                 (fn (_ k)
-                  (let ((p (javascript-own from k)))
-                    (when (if (null? p) #f (javascript-prop-enumerable? p))
-                      (javascript-put! to k (javascript-get from k) #t))))
+                  (when (javascript-own-enumerable? from k)
+                    (javascript-put! to k (javascript-get from k) #t)))
                 (javascript-own-keys from)))))
         (if (null? args) () (rest args)))
       to)))
 
+(def %b-prevent-extensions!
+  (fn (_ o)
+    (unless (javascript-prevent-extensions! o)
+      (javascript-throw-type "'preventExtensions' on proxy: trap returned falsish"))))
+
 (javascript-method! %b-object "preventExtensions" 1
-  (fn (_ this args) (let ((o (%b-arg args 0))) (when (javascript-object? o) (javascript-prevent-extensions! o)) o)))
+  (fn (_ this args) (let ((o (%b-arg args 0))) (when (javascript-object? o) (%b-prevent-extensions! o)) o)))
 (javascript-method! %b-object "isExtensible" 1
   (fn (_ this args) (let ((o (%b-arg args 0))) (if (javascript-object? o) (javascript-extensible? o) #f))))
 
@@ -322,12 +448,18 @@
 (def %b-integrity!
   (fn (_ o frozen)
     (when (javascript-object? o)
-      (javascript-prevent-extensions! o)
+      (%b-prevent-extensions! o)
       (List for-each
         (fn (_ k)
-          (let ((p (javascript-own o k)))
-            (javascript-prop-flags-set! p
-              (int& (javascript-prop-flags p) (if (if frozen (javascript-data? p) #f) 2 3)))))
+          (if (javascript-proxy? o)
+            (let ((p (if frozen (javascript-own o k) ())))
+              (unless (if frozen (null? p) #f)
+                (unless (javascript-define-own! o k
+                          (Vector of () (if (if frozen (javascript-data? p) #f) #f ()) () () () #f))
+                  (%b-throw-refused o k))))
+            (let ((p (javascript-own o k)))
+              (javascript-prop-flags-set! p
+                (int& (javascript-prop-flags p) (if (if frozen (javascript-data? p) #f) 2 3))))))
         (javascript-own-keys o)))
     o))
 
@@ -339,8 +471,8 @@
         (List all?
           (fn (_ k)
             (let ((p (javascript-own o k)))
-              (if (javascript-prop-configurable? p) #f
-                (if (if frozen (javascript-data? p) #f) (not (javascript-prop-writable? p)) #t))))
+              (if (if (null? p) #f (javascript-prop-configurable? p)) #f
+                (if (if frozen (if (null? p) #f (javascript-data? p)) #f) (not (javascript-prop-writable? p)) #t))))
           (javascript-own-keys o))))))
 
 (javascript-method! %b-object "freeze" 1 (fn (_ this args) (%b-integrity! (%b-arg args 0) #t)))
@@ -384,7 +516,7 @@
           (javascript-construct-slot-set! f
             (fn (_ args nt) (javascript-construct target (List append bound-args args) (if (eq? nt f) target nt)))))
         (javascript-internal-set! f (pair (lit bound) target))
-        (let ((len (javascript-get target (%b-key "length"))))
+        (let ((len (if (null? (javascript-own target (%b-key "length"))) 0 (javascript-get target (%b-key "length")))))
           (javascript-define! f (%b-key "length")
             (if (javascript-int? len) (let ((n (int- len (List length bound-args)))) (if (int< n 0) 0 n)) 0) 4))
         (let ((name (javascript-get target (%b-key "name"))))
@@ -394,7 +526,7 @@
 (javascript-method! %b-function-proto "toString" 0
   (fn (_ this args)
     (unless (javascript-callable? this) (javascript-throw-type "Function.prototype.toString requires that 'this' be a Function"))
-    (let ((name (javascript-get this (%b-key "name"))))
+    (let ((name (if (javascript-proxy? this) "" (javascript-get this (%b-key "name")))))
       (javascript-string-concat "function "
         (javascript-string-concat (if (javascript-string? name) name "") "() { [native code] }")))))
 
@@ -1130,10 +1262,8 @@
     (fn (_ this args) (%b-array-make args))
     (fn (_ args nt) (let ((a (%b-array-make args))) (javascript-proto-set! a (%b-proto-from nt %b-array-proto)) a))))
 
-(def %b-is-array? (fn (_ v) (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f)))
-
 (javascript-method! %b-array "isArray" 1
-  (fn (_ this args) (%b-is-array? (%b-arg args 0))))
+  (fn (_ this args) (javascript-array? (%b-arg args 0))))
 
 (javascript-species-getter! %b-array)
 
@@ -1142,7 +1272,7 @@
 ; Symbol.species names another constructor
 (def %b-species-create
   (fn (_ o n)
-    (let ((c (if (%b-is-array? o) (javascript-get o (%b-key "constructor")) javascript-undefined)))
+    (let ((c (if (javascript-array? o) (javascript-get o (%b-key "constructor")) javascript-undefined)))
       (let ((c (if (javascript-object? c)
                  (let ((s (javascript-get c javascript-symbol-species))) (if (eq? s javascript-null) javascript-undefined s))
                  c)))
@@ -1152,7 +1282,7 @@
           (#t (javascript-construct c (list n) c)))))))
 
 ; CreateDataPropertyOrThrow of an array method's result
-(def %b-create! (fn (_ a i v) (javascript-define! a (%b-index-key i) v javascript-flags-all)))
+(def %b-create! (fn (_ a i v) (javascript-create-data! a (%b-index-key i) v)))
 
 (def %b-length (fn (_ o) (let ((n (javascript-to-integer (javascript-get o (%b-key "length"))))) (if (javascript-int? n) (if (int< n 0) 0 n) 0))))
 (def %b-index-key (fn (_ i) (str->sym (Str8 str i))))
@@ -1401,7 +1531,7 @@
   (fn (_ v)
     (if (not (javascript-object? v)) #f
       (let ((s (javascript-get v javascript-symbol-is-concat-spreadable)))
-        (if (javascript-undefined? s) (%b-is-array? v) (javascript-truthy? s))))))
+        (if (javascript-undefined? s) (javascript-array? v) (javascript-truthy? s))))))
 
 (javascript-method! %b-array-proto "concat" 1
   (fn (_ this args)
@@ -1469,9 +1599,7 @@
               (List append (List sort less defined) undefs))
             o))))))
 
-(def javascript-define-property! %b-define-from-descriptor!)
-(def javascript-descriptor-of %b-descriptor-of)
-
 (provide javascript/builtins
   javascript-species-getter! javascript-species-constructor javascript-substitution javascript-define-property!
-  javascript-descriptor-of)
+  javascript-descriptor-of javascript-to-descriptor javascript-from-descriptor javascript-prop-descriptor
+  javascript-descriptor-prop javascript-descriptor-fits? javascript-define-own! javascript-create-data!)

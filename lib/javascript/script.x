@@ -26,6 +26,7 @@
 (import javascript/generator)
 (import javascript/collections)
 (import javascript/reflect)
+(import javascript/proxy)
 (import javascript/regexp)
 (import javascript/date)
 (import javascript/promise javascript-run-jobs)
