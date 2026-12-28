@@ -37,15 +37,15 @@
 (import x/type/dict)
 (import x/num/float float? float-split)
 (import x/core/doors int+ str->sym obj->ptr ptr->int)
-(import javascript/string javascript-string? javascript-string-units javascript-string->utf8)
+(import javascript/string javascript-string? javascript-string-units)
 (import javascript/number javascript-int? javascript-nan? javascript-minus-zero?)
 (import javascript/object
   javascript-undefined javascript-nullish? javascript-object? javascript-object-make
   javascript-internal javascript-internal-set! javascript-callable? javascript-call javascript-construct-slot-set!
   javascript-weak-entries javascript-weak-entries-set!
-  javascript-symbol? javascript-symbol-description javascript-symbol-iterator javascript-symbol-to-string-tag
+  javascript-symbol? javascript-symbol-iterator javascript-symbol-to-string-tag
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-define! javascript-define-accessor!)
-(import javascript/runtime javascript-get javascript-to-string)
+(import javascript/runtime javascript-get javascript-show)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-native javascript-method!
   javascript-array-of)
@@ -192,21 +192,6 @@
       (go (Vector ref 3 state)))))
 
 ; --- receivers ------------------------------------------------------------------------------
-
-; (javascript-show V) -- what V is called in a TypeError about it
-(def javascript-show
-  (fn (_ v)
-    (match
-      ((javascript-symbol? v)
-        (let ((d (javascript-symbol-description v)))
-          (Str8 append "Symbol(" (if (eq? d javascript-undefined) "" (javascript-string->utf8 d)) ")")))
-      ((javascript-object? v)
-        (let ((c (guard (_ javascript-undefined) (javascript-get v (%k-key "constructor")))))
-          (let ((name (if (javascript-callable? c) (javascript-get c (%k-key "name")) javascript-undefined)))
-            (Str8 append "#<"
-              (if (if (javascript-string? name) (pair? (javascript-string-units name)) #f) (javascript-string->utf8 name) "Object")
-              ">"))))
-      (#t (javascript-string->utf8 (javascript-to-string v))))))
 
 ; The state of THIS, a KIND; a TypeError naming METHOD when it is none
 (def %k-state-of
@@ -493,5 +478,5 @@
         ()))))
 
 (provide javascript/collections
-  javascript-show javascript-collection javascript-collection-entries javascript-collection-iterator
+  javascript-collection javascript-collection-entries javascript-collection-iterator
   javascript-weak-collection)

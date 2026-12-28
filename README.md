@@ -12,7 +12,7 @@ through node's `console`.
 
 ## Status
 
-Pre-release: no release has been cut. Paired with x-lang v0.69.0
+Pre-release: no release has been cut. Paired with x-lang v0.71.0
 (`bundle.xon` is the checkable row).
 
 Of ES2015 so far:
@@ -63,6 +63,10 @@ Of ES2015 so far:
   the job queue: the jobs a Script or a prompt entry queues run after it,
   in order.  A promise still rejected without a handler once they have
   run is reported as node's prompt reports it.
+- **Proxy.** The constructor and `Proxy.revocable`, every trap but the
+  withdrawn `enumerate`, what a trap answers held to ES2015's invariants
+  with V8's TypeErrors; a proxy of an array is one to `Array.isArray`,
+  `concat` and `JSON.stringify`.
 - **JSON.** `parse` with a reviver, its SyntaxErrors worded as V8's;
   `stringify` with a replacer function or array, a gap, `toJSON`, lone
   surrogates escaped, and V8's TypeError naming the path around a
@@ -104,7 +108,7 @@ Of ES2015 so far:
   2, 80 columns, arrays in columns, `[Circular *1]`, `%s %d %i %f %O %c`.
 
 Not yet: `Promise.prototype.finally` and the
-later combinators, timers, `Proxy`, typed arrays, a match's `groups` and named groups, modules, `with`; the
+later combinators, timers, `super` in an object literal's methods, typed arrays, a match's `groups` and named groups, modules, `with`; the
 Unicode and locale tables behind `normalize`, `localeCompare`, case
 mapping past ASCII and a Number's `toLocaleString`.
 
@@ -139,6 +143,7 @@ Where it differs from node:
       generator.x  generator functions, objects and their driver
       collections.x  Map, Set, their iterators, WeakMap and WeakSet
       reflect.x    the Reflect object
+      proxy.x      Proxy and the proxy internal methods
       pattern.x    RegExp patterns: their grammar and matcher
       regexp.x     the RegExp object
       date.x       Date and the time values

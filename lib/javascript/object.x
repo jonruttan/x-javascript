@@ -26,6 +26,11 @@
 ; lists the entries of the WeakMaps and WeakSets the object is a key of,
 ; each (TABLE . VALUE), so that an entry goes when its key does.
 ;
+; A Proxy (9.5) is a JS-OBJECT of class Proxy whose PROTO is nil and whose
+; PROPS stay empty, so an ordinary object's property is found before a proxy
+; is asked about: a miss, and nothing else, looks at PROTO and goes to the
+; proxy's method.  javascript/proxy makes those methods.
+;
 ; A property key is an x symbol for a String key -- the same symbol however
 ; the string was built -- and the JS-SYMBOL itself for a Symbol key.
 ;
@@ -85,12 +90,10 @@
     (type-make-instance %js-object-t (Vector of class proto () #t () () () ()))))
 
 (def javascript-class (fn (_ o) (Vector ref 0 (first o))))
-(def javascript-proto (fn (_ o) (Vector ref 1 (first o))))
+(def %js-proto (fn (_ o) (Vector ref 1 (first o))))
 (def javascript-proto-set! (fn (_ o p) (Vector set! 1 p (first o))))
 (def %js-props (fn (_ o) (Vector ref 2 (first o))))
 (def %js-props-set! (fn (_ o ps) (Vector set! 2 ps (first o))))
-(def javascript-extensible? (fn (_ o) (Vector ref 3 (first o))))
-(def javascript-prevent-extensions! (fn (_ o) (Vector set! 3 #f (first o))))
 (def javascript-call-slot (fn (_ o) (Vector ref 4 (first o))))
 (def javascript-call-slot-set! (fn (_ o f) (Vector set! 4 f (first o))))
 (def javascript-construct-slot (fn (_ o) (Vector ref 5 (first o))))
@@ -102,6 +105,62 @@
 
 (def javascript-callable? (fn (_ x) (if (type? x %js-object-t) (not (null? (javascript-call-slot x))) #f)))
 (def javascript-constructor? (fn (_ x) (if (type? x %js-object-t) (not (null? (javascript-construct-slot x))) #f)))
+
+; --- proxies ------------------------------------------------------------------
+
+; A proxy's internal is #(proxy TARGET HANDLER), both nil once it is revoked
+(def javascript-proxy-make
+  (fn (_ target handler)
+    (let ((o (javascript-object-make (lit Proxy) ())))
+      (javascript-internal-set! o (Vector of (lit proxy) target handler))
+      o)))
+(def javascript-proxy? (fn (_ x) (if (type? x %js-object-t) (null? (%js-proto x)) #f)))
+(def javascript-proxy-target (fn (_ o) (Vector ref 1 (javascript-internal o))))
+(def javascript-proxy-handler (fn (_ o) (Vector ref 2 (javascript-internal o))))
+
+; The internal methods of a proxy, by name: x functions of the proxy and the
+; method's arguments
+(def %js-proxy-methods (Dict make))
+(def javascript-proxy-method (fn (_ name) (%js-proxy-methods get name)))
+(def javascript-proxy-method-set! (fn (_ name f) (%js-proxy-methods set! name f)))
+
+; (javascript-proto O) -- [[GetPrototypeOf]] (9.1.1)
+(def javascript-proto
+  (fn (_ o)
+    (let ((p (%js-proto o)))
+      (if (null? p) ((javascript-proxy-method (lit getPrototypeOf)) o) p))))
+
+; (javascript-extensible? O) -- [[IsExtensible]] (9.1.3)
+(def javascript-extensible?
+  (fn (_ o)
+    (if (null? (%js-proto o)) ((javascript-proxy-method (lit isExtensible)) o) (Vector ref 3 (first o)))))
+
+; (javascript-prevent-extensions! O) -- [[PreventExtensions]] (9.1.4): #f
+; when a proxy refuses
+(def javascript-prevent-extensions!
+  (fn (_ o)
+    (if (null? (%js-proto o)) ((javascript-proxy-method (lit preventExtensions)) o)
+      (do (Vector set! 3 #f (first o)) #t))))
+
+; Is P, or an ordinary object up its chain, O?  A proxy ends the walk
+(def %js-inherits?
+  (fn (self p o)
+    (match
+      ((null? p) #f)
+      ((eq? p javascript-null) #f)
+      ((eq? p o) #t)
+      (#t (self (%js-proto p) o)))))
+
+; (javascript-set-prototype! O P) -- [[SetPrototypeOf]] (9.1.2): #f when O
+; is not extensible or P inherits from it
+(def javascript-set-prototype!
+  (fn (_ o p)
+    (match
+      ((null? (%js-proto o)) ((javascript-proxy-method (lit setPrototypeOf)) o p))
+      ((eq? p (%js-proto o)) #t)
+      ((not (javascript-extensible? o)) #f)
+      ((%js-inherits? p o) #f)
+      (#t (do (javascript-proto-set! o p) #t)))))
 
 ; --- the realm's intrinsics ---------------------------------------------------
 
@@ -118,6 +177,18 @@
 (def javascript-throw-reference (fn (_ message) (Err raise (lit js-reference) message ())))
 (def javascript-throw-syntax (fn (_ message) (Err raise (lit js-syntax) message ())))
 (def javascript-throw (fn (_ value) (Err raise (lit js-throw) "uncaught exception" value)))
+
+; (javascript-array? V) -- IsArray (7.2.2): an array, or a proxy of one
+(def javascript-array?
+  (fn (self v)
+    (if (javascript-object? v)
+      (match
+        ((eq? (javascript-class v) (lit Array)) #t)
+        ((not (javascript-proxy? v)) #f)
+        ((null? (javascript-proxy-handler v))
+          (javascript-throw-type "Cannot perform 'IsArray' on a proxy that has been revoked"))
+        (#t (self (javascript-proxy-target v))))
+      #f)))
 
 ; --- keys --------------------------------------------------------------------
 
@@ -192,16 +263,30 @@
 (def javascript-prop-enumerable? (fn (_ p) (not (int= (int& (javascript-prop-flags p) %js-e) 0))))
 (def javascript-prop-configurable? (fn (_ p) (not (int= (int& (javascript-prop-flags p) %js-c) 0))))
 
-; (javascript-own O KEY) -- O's own property KEY, nil when it has none
-(def javascript-own
+; An ordinary object's own property KEY, nil when it has none; nil of a proxy
+(def %js-own
   (fn (_ o k)
     (let ((go (fn (self ps) (if (null? ps) () (if (eq? (first (first ps)) k) (rest (first ps)) (self (rest ps)))))))
       (go (%js-props o)))))
 
+; (javascript-own O KEY) -- [[GetOwnProperty]] (9.1.5): O's own property
+; KEY, nil when it has none.  A proxy's is made for the asking, so it is
+; read and never changed.
+(def javascript-own
+  (fn (_ o k)
+    (let ((p (%js-own o k)))
+      (if (null? p)
+        (if (null? (%js-proto o)) ((javascript-proxy-method (lit getOwnPropertyDescriptor)) o k) ())
+        p))))
+
+; Has O an own enumerable property KEY?
+(def javascript-own-enumerable?
+  (fn (_ o k) (let ((p (javascript-own o k))) (if (null? p) #f (javascript-prop-enumerable? p)))))
+
 ; Put PROP as O's own KEY: in place of the one there, or newest
 (def %js-own-put!
   (fn (_ o k prop)
-    (if (null? (javascript-own o k))
+    (if (null? (%js-own o k))
       (%js-props-set! o (pair (pair k prop) (%js-props o)))
       (%js-props-set! o (List map (fn (_ e) (if (eq? (first e) k) (pair k prop) e)) (%js-props o))))))
 
@@ -227,14 +312,14 @@
 (def %js-length-key (str->sym "length"))
 
 (def javascript-array-length
-  (fn (_ a) (javascript-prop-value (javascript-own a %js-length-key))))
+  (fn (_ a) (javascript-prop-value (%js-own a %js-length-key))))
 
 ; Writing index KEY of array A past its length makes the length the index + 1
 (def %js-array-grow!
   (fn (_ a k)
     (let ((i (javascript-array-index k)))
       (unless (null? i)
-        (let ((lp (javascript-own a %js-length-key)))
+        (let ((lp (%js-own a %js-length-key)))
           (unless (null? lp)
             (when (int< (javascript-prop-value lp) (int+ i 1))
               (Vector set! 0 (int+ i 1) lp))))))))
@@ -244,7 +329,7 @@
   (fn (_ a n)
     (%js-props-set! a
       (List reject (fn (_ e) (let ((i (javascript-array-index (first e)))) (if (null? i) #f (int< (int- n 1) i)))) (%js-props a)))
-    (Vector set! 0 n (javascript-own a %js-length-key))))
+    (Vector set! 0 n (%js-own a %js-length-key))))
 
 ; --- keys of an object -------------------------------------------------------
 
@@ -253,12 +338,13 @@
 ; symbols in theirs
 (def javascript-own-keys
   (fn (_ o)
+    (if (null? (%js-proto o)) ((javascript-proxy-method (lit ownKeys)) o)
     (let ((keys (List reverse (List map (fn (_ e) (first e)) (%js-props o)))))
       (let ((ints (List sort (fn (_ a b) (int< (javascript-array-index a) (javascript-array-index b)))
                     (List filter (fn (_ k) (not (null? (javascript-array-index k)))) keys)))
             (strs (List filter (fn (_ k) (if (javascript-symbol? k) #f (null? (javascript-array-index k)))) keys))
             (syms (List filter javascript-symbol? keys)))
-        (List append ints (List append strs syms))))))
+        (List append ints (List append strs syms)))))))
 
 ; --- calls -------------------------------------------------------------------
 
@@ -293,21 +379,23 @@
 ; (javascript-object-get O KEY RECEIVER) -- OrdinaryGet (9.1.8)
 (def javascript-object-get
   (fn (self o k receiver)
-    (let ((p (javascript-own o k)))
+    (let ((p (%js-own o k)))
       (if (null? p)
-        (let ((proto (javascript-proto o)))
-          (if (eq? proto javascript-null) javascript-undefined (self proto k receiver)))
+        (let ((proto (%js-proto o)))
+          (if (eq? proto javascript-null) javascript-undefined
+            (if (null? proto) ((javascript-proxy-method (lit get)) o k receiver) (self proto k receiver))))
         (if (javascript-data? p) (javascript-prop-value p)
           (let ((g (javascript-prop-getter p)))
             (if (eq? g javascript-undefined) javascript-undefined (javascript-call g receiver ()))))))))
 
-; The property KEY found on O or its prototypes, nil when none has it
+; The property KEY found on O or its prototypes, nil when none has it, or
+; the first proxy reached, which is the one to ask
 (def %js-find
   (fn (self o k)
-    (let ((p (javascript-own o k)))
+    (let ((p (%js-own o k)))
       (if (null? p)
-        (let ((proto (javascript-proto o)))
-          (if (eq? proto javascript-null) () (self proto k)))
+        (let ((proto (%js-proto o)))
+          (if (eq? proto javascript-null) () (if (null? proto) o (self proto k))))
         p))))
 
 ; (javascript-object-set! O KEY V RECEIVER) -- OrdinarySet (9.1.9): #t when
@@ -316,11 +404,13 @@
   (fn (_ o k v receiver)
     (let ((p (%js-find o k)))
       (match
+        ((if (null? p) #f (javascript-object? p)) ((javascript-proxy-method (lit set)) p k v receiver))
         ((if (null? p) #t (javascript-data? p))
           (if (if (null? p) #f (not (javascript-prop-writable? p))) #f
             (if (not (javascript-object? receiver)) #f
-              (let ((own (javascript-own receiver k)))
+              (let ((own (%js-own receiver k)))
                 (match
+                  ((null? (%js-proto receiver)) ((javascript-proxy-method (lit receive)) receiver k v))
                   ((null? own)
                     (if (javascript-extensible? receiver)
                       (do (javascript-define! receiver k v javascript-flags-all) #t)
@@ -337,15 +427,19 @@
             (if (eq? s javascript-undefined) #f
               (do (javascript-call s receiver (list v)) #t))))))))
 
+; (javascript-object-has? O KEY) -- OrdinaryHasProperty (9.1.7)
 (def javascript-object-has?
-  (fn (_ o k) (not (null? (%js-find o k)))))
+  (fn (_ o k)
+    (let ((p (%js-find o k)))
+      (if (null? p) #f
+        (if (javascript-object? p) ((javascript-proxy-method (lit has)) p k) #t)))))
 
 ; (javascript-object-delete! O KEY) -- OrdinaryDelete (9.1.10)
 (def javascript-object-delete!
   (fn (_ o k)
-    (let ((p (javascript-own o k)))
+    (let ((p (%js-own o k)))
       (match
-        ((null? p) #t)
+        ((null? p) (if (null? (%js-proto o)) ((javascript-proxy-method (lit deleteProperty)) o k) #t))
         ((javascript-prop-configurable? p) (do (%js-own-remove! o k) #t))
         (#t #f)))))
 
@@ -356,7 +450,9 @@
   javascript-symbol-replace javascript-symbol-search javascript-symbol-species javascript-symbol-split
   javascript-symbol-to-primitive javascript-symbol-to-string-tag javascript-symbol-unscopables
   javascript-object? javascript-object-make javascript-class javascript-proto javascript-proto-set!
-  javascript-extensible? javascript-prevent-extensions!
+  javascript-extensible? javascript-prevent-extensions! javascript-set-prototype!
+  javascript-proxy-make javascript-proxy? javascript-proxy-target javascript-proxy-handler
+  javascript-proxy-method javascript-proxy-method-set! javascript-array?
   javascript-call-slot javascript-call-slot-set! javascript-construct-slot javascript-construct-slot-set!
   javascript-internal javascript-internal-set! javascript-weak-entries javascript-weak-entries-set!
   javascript-callable? javascript-constructor?
@@ -365,7 +461,7 @@
   javascript-key-of-string javascript-key->string javascript-array-index
   javascript-flags-all javascript-data? javascript-prop-value javascript-prop-getter javascript-prop-setter
   javascript-prop-flags javascript-prop-flags-set! javascript-prop-writable? javascript-prop-enumerable? javascript-prop-configurable?
-  javascript-own javascript-define! javascript-define-accessor! javascript-own-keys
+  javascript-own javascript-own-enumerable? javascript-define! javascript-define-accessor! javascript-own-keys
   javascript-array-length javascript-array-set-length!
   javascript-call javascript-call-named javascript-construct
   javascript-object-get javascript-object-set! javascript-object-has? javascript-object-delete!)

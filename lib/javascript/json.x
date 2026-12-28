@@ -25,9 +25,10 @@
 (import javascript/object
   javascript-undefined javascript-null javascript-object? javascript-object-make javascript-class javascript-internal
   javascript-callable? javascript-call javascript-throw-type javascript-throw-syntax javascript-symbol-to-string-tag
-  javascript-key-of-string javascript-key->string javascript-own javascript-own-keys javascript-prop-enumerable?
+  javascript-key-of-string javascript-key->string javascript-own-enumerable? javascript-own-keys javascript-array?
   javascript-define! javascript-object-delete! javascript-flags-all)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-number javascript-to-integer javascript-string->number)
+(import javascript/builtins javascript-create-data!)
 (import javascript/realm
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-object-new javascript-method!
   javascript-array-of)
@@ -38,15 +39,13 @@
 (def %j-arg3 (fn (_ args) (if (null? args) javascript-undefined (%j-arg2 (rest args)))))
 (def %j-key-length (str->sym "length"))
 
-(def %j-array? (fn (_ v) (if (javascript-object? v) (eq? (javascript-class v) (lit Array)) #f)))
-
 (def %j-length (fn (_ o) (javascript-to-integer (javascript-get o %j-key-length))))
 
 ; O's own enumerable String keys, each (KEY . NAME), NAME the String
 (def %j-names
   (fn (_ o)
     (List map (fn (_ k) (pair k (javascript-key->string k)))
-      (List filter (fn (_ k) (if (symbol? k) (javascript-prop-enumerable? (javascript-own o k)) #f)) (javascript-own-keys o)))))
+      (List filter (fn (_ k) (if (symbol? k) (javascript-own-enumerable? o k) #f)) (javascript-own-keys o)))))
 
 ; The key and the name of index I
 (def %j-index (fn (_ i) (let ((s (Str8 str i))) (pair (%j-key s) s))))
@@ -258,8 +257,8 @@
             (let ((nv (self reviver v (first kn) (rest kn))))
               (if (eq? nv javascript-undefined)
                 (javascript-object-delete! v (first kn))
-                (javascript-define! v (first kn) nv javascript-flags-all))))
-          (if (%j-array? v) (List map %j-index (List range 0 (%j-length v))) (%j-names v))))
+                (javascript-create-data! v (first kn) nv))))
+          (if (javascript-array? v) (List map %j-index (List range 0 (%j-length v))) (%j-names v))))
       (javascript-call reviver holder (list name v)))))
 
 (def %j-parse
@@ -391,7 +390,7 @@
               ((javascript-string? v) (%j-quote v))
               ((javascript-number? v) (%j-units (if (javascript-finite? v) (javascript-to-string v) "null")))
               ((if (javascript-object? v) (not (javascript-callable? v)) #f)
-                (%j-enter st v via (fn (_) (if (%j-array? v) (%j-write-array st v) (%j-write-object st v)))))
+                (%j-enter st v via (fn (_) (if (javascript-array? v) (%j-write-array st v) (%j-write-object st v)))))
               (#t #f))))))))
 
 ; SerializeJSONObject (24.3.2.3)
@@ -458,7 +457,7 @@
 (def %j-stringify
   (fn (_ value replacer space)
     (let ((st (Vector of (if (javascript-callable? replacer) replacer javascript-undefined)
-                         (if (%j-array? replacer) (%j-property-list replacer) ())
+                         (if (javascript-array? replacer) (%j-property-list replacer) ())
                          (%j-gap space) () ())))
       (let ((wrapper (javascript-object-new)))
         (javascript-define! wrapper (%j-key "") value javascript-flags-all)

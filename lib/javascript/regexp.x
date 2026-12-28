@@ -39,7 +39,7 @@
   javascript-flags-method javascript-object-prototype javascript-global-object javascript-native javascript-method!
   javascript-array-of)
 (import javascript/builtins javascript-species-getter! javascript-species-constructor javascript-substitution)
-(import javascript/collections javascript-show)
+(import javascript/runtime javascript-show)
 (import javascript/pattern javascript-pattern-compile javascript-pattern-groups javascript-pattern-match)
 
 (def %x-key (fn (_ s) (str->sym s)))

@@ -32,6 +32,7 @@
   javascript-undefined javascript-null javascript-nullish? javascript-symbol? javascript-symbol-description
   javascript-object? javascript-object-make javascript-class javascript-proto javascript-internal javascript-internal-set!
   javascript-callable? javascript-intrinsic javascript-call javascript-construct
+  javascript-proxy? javascript-proxy-target javascript-proxy-handler
   javascript-throw-type javascript-throw-reference javascript-throw
   javascript-key-of-string javascript-key->string javascript-array-index
   javascript-object-get javascript-object-set! javascript-object-has? javascript-object-delete!
@@ -337,6 +338,40 @@
         (javascript-string-concat "Symbol(" (javascript-string-concat (if (eq? d javascript-undefined) "" d) ")")))
       (javascript-key->string k))))
 
+; (javascript-show V) -- what V is called in a TypeError about it
+(def javascript-show
+  (fn (_ v)
+    (match
+      ((javascript-symbol? v)
+        (let ((d (javascript-symbol-description v)))
+          (Str8 append "Symbol(" (if (eq? d javascript-undefined) "" (javascript-string->utf8 d)) ")")))
+      ((javascript-object? v)
+        (let ((c (guard (_ javascript-undefined) (javascript-get v (javascript-key-of-string "constructor")))))
+          (let ((name (if (javascript-callable? c) (javascript-get c (javascript-key-of-string "name")) javascript-undefined)))
+            (Str8 append "#<"
+              (if (if (javascript-string? name) (pair? (javascript-string-units name)) #f) (javascript-string->utf8 name) "Object")
+              ">"))))
+      (#t (javascript-string->utf8 (javascript-to-string v))))))
+
+; Does the proxy O, or one it stands for, have a trap for KEY?
+(def %js-traps?
+  (fn (self o k)
+    (if (not (javascript-proxy? o)) #f
+      (let ((h (javascript-proxy-handler o)))
+        (match
+          ((null? h) #f)
+          ((javascript-proxy? h) #t)
+          ((javascript-nullish? (javascript-object-get h k h)) (self (javascript-proxy-target o) k))
+          (#t #t))))))
+
+; (javascript-refusal O TRAP KEY MESSAGE) -- the text of the TypeError when O
+; refused an operation: the trap's own when it was one that answered false
+(def javascript-refusal
+  (fn (_ o trap k message)
+    (if (%js-traps? o (javascript-key-of-string trap))
+      (Str8 append "'" trap "' on proxy: trap returned falsish for property '" (javascript-string->utf8 (javascript-key->text k)) "'")
+      message)))
+
 ; (javascript-put! V KEY X STRICT?) -- PutValue on a property reference
 ; (6.2.3.2): a TypeError in strict code when the set is refused
 (def javascript-put!
@@ -344,7 +379,10 @@
     (match
       ((javascript-object? v)
         (do (unless (javascript-object-set! v k x v)
-          (when strict (javascript-throw-type (Str8 append "Cannot assign to read only property '" (javascript-string->utf8 (javascript-key->text k)) "' of object"))))
+          (when strict
+            (javascript-throw-type
+              (javascript-refusal v "set" k
+                (Str8 append "Cannot assign to read only property '" (javascript-string->utf8 (javascript-key->text k)) "' of object")))))
         x))
       ((javascript-nullish? v)
         (javascript-throw-type (Str8 append "Cannot set property '" (javascript-string->utf8 (javascript-key->text k)) "' of " (javascript-to-string v))))
@@ -359,7 +397,9 @@
     (let ((o (javascript-to-object v)))
       (let ((ok (javascript-object-delete! o k)))
         (if (if strict (not ok) #f)
-          (javascript-throw-type (Str8 append "Cannot delete property '" (javascript-string->utf8 (javascript-key->text k)) "'"))
+          (javascript-throw-type
+            (javascript-refusal o "deleteProperty" k
+              (Str8 append "Cannot delete property '" (javascript-string->utf8 (javascript-key->text k)) "'")))
           ok)))))
 
 ; KEY in O (12.9.3)
@@ -522,7 +562,7 @@
   javascript-to-primitive javascript-ordinary-to-primitive javascript-to-number javascript-to-string javascript-to-object javascript-string-object-own! javascript-to-key
   javascript-to-property-key javascript-to-integer javascript-to-uint32 javascript-to-int32 javascript-string->number
   javascript-get javascript-get-method javascript-throw-not-callable javascript-put! javascript-delete! javascript-in
-  javascript-instanceof javascript-ordinary-has-instance javascript-key->text
+  javascript-instanceof javascript-ordinary-has-instance javascript-key->text javascript-show javascript-refusal
   javascript-strict-equal? javascript-loose-equal? javascript-same-value?
   javascript-plus javascript-minus javascript-times javascript-divide javascript-remainder
   javascript-unary-minus javascript-unary-plus

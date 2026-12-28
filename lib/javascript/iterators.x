@@ -22,7 +22,6 @@
 (import javascript/object
   javascript-undefined javascript-undefined? javascript-nullish? javascript-object? javascript-object-make javascript-class
   javascript-internal javascript-internal-set! javascript-callable? javascript-call javascript-constructor? javascript-construct
-  javascript-flags-all
   javascript-intrinsic javascript-intrinsic-set! javascript-throw-type javascript-define!
   javascript-symbol? javascript-symbol-make javascript-symbol-description
   javascript-symbol-has-instance javascript-symbol-is-concat-spreadable javascript-symbol-iterator javascript-symbol-match
@@ -34,7 +33,7 @@
   javascript-array-of javascript-array-list)
 (import javascript/iterate javascript-iterable-list javascript-iterator-result)
 ; after the constructors and prototypes these are defined on
-(import javascript/builtins)
+(import javascript/builtins javascript-create-data!)
 
 (def %t-key (fn (_ s) (str->sym s)))
 (def %t-arg
@@ -237,7 +236,7 @@
   (fn (_ c args vs)
     (if (if (eq? c %t-array) #t (not (javascript-constructor? c))) (javascript-array-of vs)
       (let ((a (javascript-construct c args c)))
-        (List fold (fn (_ i v) (do (javascript-define! a (%t-key (Str8 str i)) v javascript-flags-all) (int+ i 1))) 0 vs)
+        (List fold (fn (_ i v) (do (javascript-create-data! a (%t-key (Str8 str i)) v) (int+ i 1))) 0 vs)
         (javascript-put! a (%t-key "length") (List length vs) #t)
         a))))
 

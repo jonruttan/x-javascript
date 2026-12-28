@@ -37,7 +37,7 @@
   javascript-array-of)
 (import javascript/builtins javascript-species-getter! javascript-species-constructor)
 (import javascript/iterate javascript-get-iterator javascript-iterator-step javascript-iterator-close)
-(import javascript/collections javascript-show)
+(import javascript/runtime javascript-show)
 
 (def %p-key (fn (_ s) (str->sym s)))
 (def %p-arg (fn (_ args) (if (null? args) javascript-undefined (first args))))

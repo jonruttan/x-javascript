@@ -32,7 +32,7 @@
   javascript-intrinsic javascript-intrinsic-set! javascript-callable? javascript-constructor? javascript-symbol-iterator
   javascript-throw-type javascript-throw-reference
   javascript-key-of-string javascript-key->string javascript-array-index
-  javascript-own javascript-define! javascript-define-accessor! javascript-own-keys javascript-data? javascript-prop-value
+  javascript-own javascript-own-enumerable? javascript-proxy? javascript-define! javascript-define-accessor! javascript-own-keys javascript-data? javascript-prop-value
   javascript-prop-enumerable? javascript-prop-writable? javascript-flags-all javascript-prevent-extensions!
   javascript-call javascript-construct javascript-object-get javascript-object-set! javascript-object-has? javascript-object-delete!)
 (import javascript/runtime javascript-get javascript-to-string javascript-to-object javascript-to-property-key javascript-truthy?)
@@ -330,7 +330,8 @@
         o))))
 
 ; The keys a for-in visits (13.7.5.15): enumerable String keys of the object
-; and its prototypes, each once
+; and its prototypes, each once; a proxy's keys all, each asked about when
+; its turn comes
 (def javascript-for-in-keys
   (fn (_ v)
     (if (javascript-nullish? v) ()
@@ -339,14 +340,21 @@
                     (let ((keys (List filter (fn (_ k) (not (javascript-symbol-key? k))) (javascript-own-keys o))))
                       (let ((fresh (List filter (fn (_ k) (not (List includes? k seen))) keys)))
                         (self (javascript-proto o) (List append seen keys)
-                          (List append (List reverse (List filter (fn (_ k) (javascript-prop-enumerable? (javascript-own o k))) fresh)) acc))))))))
+                          (List append (List reverse (List filter (fn (_ k) (if (javascript-proxy? o) #t (javascript-own-enumerable? o k))) fresh)) acc))))))))
         (go (javascript-to-object v) () ())))))
 
 (def javascript-symbol-key? (fn (_ k) (not (symbol? k))))
 
-; A key a for-in gives to its target: a String, when it is still there
+; Is a key a for-in found still there, an enumerable one where a proxy has it?
 (def javascript-for-in-live?
-  (fn (_ o k) (if (javascript-object? o) (javascript-object-has? o k) #t)))
+  (fn (self o k)
+    (match
+      ((not (javascript-object? o)) #t)
+      (#t (let ((p (javascript-own o k)))
+            (if (null? p)
+              (let ((proto (javascript-proto o)))
+                (if (eq? proto javascript-null) #f (self proto k)))
+              (if (javascript-proxy? o) (javascript-prop-enumerable? p) #t)))))))
 
 ; The String of a template literal's pieces and substitutions (12.2.9.5)
 (def javascript-template
