@@ -1105,7 +1105,7 @@
 (def %c-try
   (fn (_ c block caught handler finalizer)
     (let ((protected
-            (if (null? handler) (%c-block c block)
+            (if (null? caught) (%c-block c block)
               (list (lit guard)
                 (list (lit %js-e)
                   (list (%c-catch-function c caught handler)
@@ -1527,7 +1527,7 @@
           (list javascript-gen-protect
             (list (lit fn) (list (lit _)) (%g-block c block %g-exit-k))
             (%g-fn (lit %js-e)
-              (if (null? handler) (raised (lit %js-e))
+              (if (null? caught) (raised (lit %js-e))
                 (list (lit if) (list javascript-gen-return? (lit %js-e)) (raised (lit %js-e))
                   (list javascript-gen-protect
                     (list (lit fn) (list (lit _))

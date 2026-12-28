@@ -910,6 +910,8 @@
                     (#t (%p-unexpected p))))))
         (list (lit switch) d (go () #f)))))))
 
+; (try BLOCK PARAMETER HANDLER FINALIZER) (13.15): PARAMETER nil when there is
+; no catch, HANDLER and FINALIZER statement lists, nil when empty as well
 (def %p-try
   (fn (_ p)
     (%p-expect! p "{")
@@ -922,8 +924,8 @@
                       (%p-expect! p "{")
                       (pair param (%p-block-body p))))
                 ())))
+        (when (if (null? handler) (not (%p-name? p "finally")) #f) (%p-fail p "Missing catch or finally after try"))
         (let ((finalizer (if (%p-eat-name! p "finally") (do (%p-expect! p "{") (%p-block-body p)) ())))
-          (when (if (null? handler) (null? finalizer) #f) (%p-fail p "Missing catch or finally after try"))
           (list (lit try) block
             (if (null? handler) () (first handler))
             (if (null? handler) () (rest handler))
