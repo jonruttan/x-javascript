@@ -58,6 +58,19 @@
       (List for-each (fn (_ text) (%r-out 1 (Str8 append text "\n"))) (javascript-run-queued)))
     ()))
 
+; The seam a caller with no prompt runs a source through (Lang run,
+; run-input): the source is on the reader's input, and it is run as a Script
+; from where the reader is to the end of the input or its closing fence.
+; The answer is the Script's completion value as it is, the object and not
+; its text; nothing is printed but what the Script prints.  The jobs it
+; queued run before the answer, and a promise they leave rejected without a
+; handler is told on standard error, as the batch run tells it.
+(def javascript-eval-input
+  (fn (_)
+    (let ((v (javascript-run-input)))
+      (List for-each (fn (_ text) (%r-out 2 (Str8 append text "\n"))) (javascript-run-queued))
+      v)))
+
 (def javascript-repl-register!
   (fn (_)
     (Lang register! "javascript"
@@ -65,7 +78,8 @@
             (pair (lit %repl-prompt-more) "... ")
             (pair (lit %repl-paint) ())
             (pair (lit %repl-complete) ())
-            (pair (lit %repl-eval-line) javascript-eval-line)))))
+            (pair (lit %repl-eval-line) javascript-eval-line)
+            (pair (lit %repl-eval-input) javascript-eval-input)))))
 
 ; Whether this lang owns the session: the wrapper names the first -l in
 ; %lang-lead; a wrapper older than the seam binds nothing, and the answer
@@ -106,4 +120,4 @@
             (Sys exit 1))))
       (Sys exit 0))))
 
-(provide javascript/repl javascript-eval-line javascript-repl-register! javascript-leads? javascript-batch)
+(provide javascript/repl javascript-eval-line javascript-eval-input javascript-repl-register! javascript-leads? javascript-batch)

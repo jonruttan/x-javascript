@@ -26,7 +26,8 @@
 (import x/type/str)
 (import x/type/vector)
 (import x/reader/lexer)
-(import x/core/doors int+ int< int= str-byte-len)
+(import x/reader/reader)
+(import x/core/doors int+ int- int< int= str-byte-len str-byte-sub)
 (import javascript/bytes javascript-byte-at)
 
 ; IdentifierStart and IdentifierPart in ASCII; a byte past 127 starts or
@@ -192,4 +193,118 @@
           (list (Str8 sub 1 (- (str-byte-len raw) 2) raw) flags
                 (int+ (str-byte-len raw) (str-byte-len flags))))))))
 
-(provide javascript/lex javascript-lex javascript-lex-from javascript-lex-again javascript-regex-at)
+; --- a source on the reader's input ---------------------------------------------
+;
+; The text above is handed over whole.  A source on the reader's input stack
+; is not: javascript-with-input lends it to the lexer for the length of a
+; thunk, and inside the thunk the tokens are taken off the descriptor as the
+; parser asks for them (Lexer with-input, read-token).  No text of the source
+; is held past the tokens the parser has looked ahead to.
+;
+; The state is #(QUEUE NEWLINE LEAD ENDED LINE COLUMN): QUEUE the records
+; read and not yet taken, the parser's token first; NEWLINE and LEAD what the
+; blanks and comments since the last record come to, a flag and their text;
+; ENDED once the end's record is on the queue; LINE and COLUMN, from 1, where
+; the next byte is.
+;
+; A record is #(TAG TEXT POSITION NEWLINE-BEFORE LEAD): POSITION is (LINE .
+; COLUMN), where a text's record has a byte offset, since there is no text to
+; count an offset's line in; LEAD is the text of the blanks and comments
+; before the token, so the records' texts and leads in order are the bytes
+; read.
+(def javascript-with-input (fn (_ thunk) (%js-lexer with-input thunk)))
+(def javascript-input-make (fn (_) (Vector of () #f "" #f 1 1)))
+
+; TEXT passed: the line and column moved on.  Only a line terminator, a
+; comment, a template and a string can hold a line feed.
+(def %js-input-pass!
+  (fn (_ in tag text)
+    (let ((n (str-byte-len text)))
+      (if (if (eq? tag (lit nl)) #t (if (eq? tag (lit bc)) #t (if (eq? tag (lit template)) #t (eq? tag (lit string)))))
+        (let ((go (fn (self i line col)
+                    (if (int< i n)
+                      (if (int= (javascript-byte-at text i) 10) (self (int+ i 1) (int+ line 1) 1) (self (int+ i 1) line (int+ col 1)))
+                      (do (Vector set! 4 line in) (Vector set! 5 col in))))))
+          (go 0 (Vector ref 4 in) (Vector ref 5 in)))
+        (Vector set! 5 (int+ (Vector ref 5 in) n) in)))))
+
+; One more record on the queue: the next token that is not a blank or a
+; comment, or the end's record
+(def %js-input-pull!
+  (fn (self in)
+    (let ((t (%js-lexer read-token)))
+      (if (Reader eof? t)
+        (do (Vector set! 0 (List append (Vector ref 0 in)
+                             (list (Vector of (lit eof) "" (pair (Vector ref 4 in) (Vector ref 5 in)) #t (Vector ref 2 in))))
+                        in)
+            (Vector set! 3 #t in))
+        (let ((tag (first t)) (text (first (rest t))))
+          (let ((blank (fn (_ nl)
+                         (%js-input-pass! in tag text)
+                         (Vector set! 1 nl in)
+                         (Vector set! 2 (Str8 append (Vector ref 2 in) text) in)
+                         (self in))))
+            (match
+              ((eq? tag (lit ws)) (blank (Vector ref 1 in)))
+              ((eq? tag (lit lc)) (blank (Vector ref 1 in)))
+              ((eq? tag (lit nl)) (blank #t))
+              ((eq? tag (lit bc)) (blank (if (Vector ref 1 in) #t (%js-has-newline? text))))
+              (#t
+                (let ((r (Vector of tag text (pair (Vector ref 4 in) (Vector ref 5 in)) (Vector ref 1 in) (Vector ref 2 in))))
+                  (%js-input-pass! in tag text)
+                  (Vector set! 0 (List append (Vector ref 0 in) (list r)) in)
+                  (Vector set! 1 #f in)
+                  (Vector set! 2 "" in))))))))))
+
+; (javascript-input-at IN K) -- the record K ahead of the parser's, the
+; end's record past the end
+(def javascript-input-at
+  (fn (self in k)
+    (let ((go (fn (me q j)
+                (if (null? q) ()
+                  (if (if (int= j 0) #t (eq? (Vector ref 0 (first q)) (lit eof))) (first q)
+                    (me (rest q) (int- j 1)))))))
+      (let ((r (go (Vector ref 0 in) k)))
+        (if (null? r) (do (%js-input-pull! in) (self in k)) r)))))
+
+; (javascript-input-advance! IN) -- the parser's record taken; the end's stays
+(def javascript-input-advance!
+  (fn (_ in)
+    (let ((t (javascript-input-at in 0)))
+      (unless (eq? (Vector ref 0 t) (lit eof)) (Vector set! 0 (rest (Vector ref 0 in)) in))
+      t)))
+
+; (javascript-input-regex! IN) -- the regular expression literal the
+; parser's record, a / or /=, begins: (BODY FLAGS), taken; nil when none
+; begins there.  Everything read from the / on was read as division and what
+; follows it, so its text goes back on the input (Lexer unread!) past the
+; literal, and is read again.  A literal holds no line terminator: the text
+; in hand is added to, a token at a time, until it holds one or the input
+; ends, so that the whole of the literal is in it.
+(def javascript-input-regex!
+  (fn (_ in)
+    (let ((q (Vector ref 0 in)))
+      (let ((t (first q)))
+        (let ((held ((fn (self l acc)
+                       (if (null? l) acc
+                         (self (rest l) (Str8 append acc (Vector ref 4 (first l)) (Vector ref 1 (first l))))))
+                     (rest q) (Vector ref 1 t))))
+          (let ((text ((fn (self text ended)
+                         (if (if ended #t (%js-has-newline? text)) text
+                           (let ((more (%js-lexer read-token)))
+                             (if (Reader eof? more) (self text #t)
+                               (self (Str8 append text (first (rest more))) #f)))))
+                       held (Vector ref 3 in))))
+            (let ((r (javascript-regex-at text 0)) (pos (Vector ref 2 t)))
+              (let ((n (if (null? r) 0 (first (rest (rest r))))))
+                (%js-lexer unread! (str-byte-sub text n (int- (str-byte-len text) n)))
+                (Vector set! 0 () in)
+                (Vector set! 1 #f in)
+                (Vector set! 2 "" in)
+                (Vector set! 3 #f in)
+                (Vector set! 4 (first pos) in)
+                (Vector set! 5 (int+ (rest pos) n) in)
+                (if (null? r) () (list (first r) (first (rest r))))))))))))
+
+(provide javascript/lex javascript-lex javascript-lex-from javascript-lex-again javascript-regex-at
+  javascript-with-input javascript-input-make javascript-input-at javascript-input-advance! javascript-input-regex!)
