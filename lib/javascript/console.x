@@ -20,6 +20,7 @@
 (import x/type/vector)
 (import x/num/float Float float-of f-add f-sub f-mul f-div f-lt)
 (import x/sys/file)
+(import x/sys/stream)
 (import x/core/doors int+ int- int* int/ int% int< int= int& int>> str-byte-len str->sym)
 (import javascript/bytes javascript-byte-at)
 (import javascript/string
@@ -661,7 +662,11 @@
 
 ; --- the console object ----------------------------------------------------------------
 
-(def %i-write (fn (_ fd text) (File write fd text (str-byte-len text))))
+; Descriptors 1 and 2 are the streams the session is on: the top of the output
+; stack and of the error stack, which a caller may have pushed a descriptor on.
+(def %i-write
+  (fn (_ fd text)
+    (File write (if (int= fd 1) (Stream output-fd) (Stream error-fd)) text (str-byte-len text))))
 
 (def %i-console (javascript-object-new))
 (javascript-define! javascript-global-object (%i-key "console") %i-console javascript-flags-method)
