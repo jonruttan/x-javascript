@@ -59,3 +59,30 @@
       (Str8 append (guard (e (javascript-uncaught-text e src)) (javascript-inspect (javascript-run src))) "\n"))
     (%js-jobs)
     ()))
+
+(import x/reader/reader)
+(import x/repl/lang)
+(import javascript/script javascript-run-input)
+(import javascript/repl javascript-repl-register!)
+(javascript-repl-register!)
+
+; SRC written to a fresh file and F called with the file as the reader's
+; input; the file removed
+(def %js-source
+  (fn (_ src f)
+    (let ((t (File temp "/tmp/x-spec-javascript-")))
+      (File close (first t))
+      (File write-all (rest t) src)
+      (let ((r (guard (e (do (File unlink (rest t)) (error e)))
+                 (Reader with-file (rest t) f))))
+        (File unlink (rest t))
+        r))))
+
+; SRC run as %js runs it, but as a source on the reader's input: the tokens
+; are taken off the file as the parse reaches them
+(def %js-in
+  (fn (_ src)
+    (guard (e (%js-write (Str8 append (javascript-uncaught-text e src) "\n")))
+      (%js-source src (fn (_) (javascript-run-input))))
+    (%js-jobs)
+    ()))

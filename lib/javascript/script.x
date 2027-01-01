@@ -16,7 +16,7 @@
 (import x/type/err)
 (import x/core/doors int+ int- int< int= str-byte-len)
 (import javascript/bytes javascript-byte-at)
-(import javascript/parse javascript-parse)
+(import javascript/parse javascript-parse javascript-parse-input)
 (import javascript/compile javascript-compile-script)
 (import javascript/object javascript-object? javascript-class)
 (import javascript/runtime javascript-error-value javascript-to-string)
@@ -38,6 +38,15 @@
 (def javascript-run
   (fn (_ src)
     (let ((parsed (javascript-parse src #f)))
+      (eval (javascript-compile-script (first parsed) (rest parsed))))))
+
+; (javascript-run-input) -- the source the reader's input is on, to its end
+; or its closing fence, run as a sloppy-mode Script: its completion value.
+; The tokens are taken off the input as the parse reaches them
+; (javascript-parse-input); no text of the source is held.
+(def javascript-run-input
+  (fn (_)
+    (let ((parsed (javascript-parse-input #f)))
       (eval (javascript-compile-script (first parsed) (rest parsed))))))
 
 ; The line and column, from 1, of byte OFFSET of SRC
@@ -72,6 +81,11 @@
            (guard (_ "") (let ((m (Err text e))) (if (str? m) m (Str8 str m))))))
         ((if (eq? label (lit js-syntax)) (number? (e data)) #f)
          (Str8 append "Uncaught SyntaxError: " (Err text e) " (" (%s-position src (e data)) ")"))
+        ; a source on the reader's input has no text to count in: the
+        ; parser's place is the line and column already
+        ((if (eq? label (lit js-syntax)) (pair? (e data)) #f)
+         (Str8 append "Uncaught SyntaxError: " (Err text e)
+           " (" (Str8 str (first (e data))) ":" (Str8 str (rest (e data))) ")"))
         (#t (%s-thrown-text (javascript-error-value e)))))))
 
 ; What node's prompt says of a promise left rejected with REASON and without
@@ -92,4 +106,4 @@
 (def javascript-run-queued
   (fn (_) (List map (fn (_ v) (%s-unhandled-text v)) (javascript-run-jobs))))
 
-(provide javascript/script javascript-run javascript-uncaught-text javascript-run-queued)
+(provide javascript/script javascript-run javascript-run-input javascript-uncaught-text javascript-run-queued)

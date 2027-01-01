@@ -28,9 +28,13 @@
 ; Strings (javascript/string).  A syntax error raises the label js-syntax,
 ; its data the byte offset.
 ;
-; The parser's state is #(TOKENS INDEX SOURCE STRICT? FLAGS): FLAGS a list
-; of what the code is inside (function, loop, switch) for break, continue
-; and return.
+; The parser's state is #(TOKENS INDEX SOURCE STRICT? FLAGS INPUT): FLAGS a
+; list of what the code is inside (function, loop, switch) for break,
+; continue and return.  INPUT is nil for a text, whose tokens are the vector
+; TOKENS; for a source on the reader's input it is the lexer's state of it
+; (javascript/lex), the tokens are asked for as the parse goes, and TOKENS,
+; INDEX and SOURCE are nil.  A token's place is a byte offset in a text, and
+; (LINE . COLUMN) on the input.
 
 (module javascript/parse)
 (import x/type/list)
@@ -41,13 +45,16 @@
 (import x/core/doors int+ int- int< int= int& int| int<< int>> str-byte-len str-byte-sub)
 (import x/sys/collect collect-tick!)
 (import javascript/bytes javascript-byte-at)
-(import javascript/lex javascript-lex javascript-lex-from javascript-lex-again javascript-regex-at)
+(import javascript/lex javascript-lex javascript-lex-from javascript-lex-again javascript-regex-at
+  javascript-with-input javascript-input-make javascript-input-at javascript-input-advance! javascript-input-regex!)
 (import javascript/string javascript-string-of-units javascript-string-of-utf8 javascript-string-units)
 (import javascript/number javascript-literal-value)
 
 ; --- the state ---------------------------------------------------------------
 
-(def %p-make (fn (_ toks src strict) (Vector of toks 0 src strict ())))
+(def %p-make (fn (_ toks src strict) (Vector of toks 0 src strict () ())))
+(def %p-make-input (fn (_ strict) (Vector of () () () strict () (javascript-input-make))))
+(def %p-input (fn (_ p) (Vector ref 5 p)))
 (def %p-toks (fn (_ p) (Vector ref 0 p)))
 (def %p-i (fn (_ p) (Vector ref 1 p)))
 (def %p-src (fn (_ p) (Vector ref 2 p)))
@@ -57,9 +64,11 @@
 ; The token K ahead, the end's record past the end
 (def %p-at
   (fn (_ p k)
-    (let ((toks (%p-toks p)))
-      (let ((j (int+ (%p-i p) k)) (n (Vector length toks)))
-        (Vector ref (if (int< j n) j (int- n 1)) toks)))))
+    (if (null? (%p-input p))
+      (let ((toks (%p-toks p)))
+        (let ((j (int+ (%p-i p) k)) (n (Vector length toks)))
+          (Vector ref (if (int< j n) j (int- n 1)) toks)))
+      (javascript-input-at (%p-input p) k))))
 
 (def %p-peek (fn (_ p) (%p-at p 0)))
 (def %t-tag (fn (_ t) (Vector ref 0 t)))
@@ -73,9 +82,11 @@
 (def %p-advance!
   (fn (_ p)
     (collect-tick!)
-    (let ((t (%p-peek p)))
-      (unless (eq? (%t-tag t) (lit eof)) (Vector set! 1 (int+ (%p-i p) 1) p))
-      t)))
+    (if (null? (%p-input p))
+      (let ((t (%p-peek p)))
+        (unless (eq? (%t-tag t) (lit eof)) (Vector set! 1 (int+ (%p-i p) 1) p))
+        t)
+      (javascript-input-advance! (%p-input p)))))
 
 (def %p-fail
   (fn (_ p message)
@@ -301,14 +312,20 @@
 
 ; A regular expression where an expression starts: the text from the / is
 ; read again by the literal's own rule, and the tokens after it lexed anew
-; until they agree with the old ones
+; until they agree with the old ones.  On the reader's input the text read
+; from the / on is put back past the literal and read again
+; (javascript-input-regex!).
 (def %p-regex
   (fn (_ p t)
-    (let ((r (javascript-regex-at (%p-src p) (%t-offset t))))
-      (if (null? r) (%p-fail p "Invalid regular expression: missing /")
-        (do
-          (Vector set! 0 (javascript-lex-again (%p-src p) (int+ (%t-offset t) (first (rest (rest r)))) (%p-toks p) (%p-i p)) p)
-          (Vector set! 1 0 p)
+    (if (null? (%p-input p))
+      (let ((r (javascript-regex-at (%p-src p) (%t-offset t))))
+        (if (null? r) (%p-fail p "Invalid regular expression: missing /")
+          (do
+            (Vector set! 0 (javascript-lex-again (%p-src p) (int+ (%t-offset t) (first (rest (rest r)))) (%p-toks p) (%p-i p)) p)
+            (Vector set! 1 0 p)
+            (list (lit regex) (javascript-string-of-utf8 (first r)) (first (rest r))))))
+      (let ((r (javascript-input-regex! (%p-input p))))
+        (if (null? r) (%p-fail p "Invalid regular expression: missing /")
           (list (lit regex) (javascript-string-of-utf8 (first r)) (first (rest r))))))))
 
 ; Arguments: ( AssignmentExpression or ...spread, comma-separated )
@@ -1027,6 +1044,22 @@
         (let ((body (go ())))
           (pair (%p-strict? p) body))))))
 
+; (javascript-parse-input STRICT?) -- a Script's statements as
+; javascript-parse answers them, the Script the source the reader's input is
+; on, to its end or its closing fence.  The tokens are taken off the input
+; as the parse reaches them; no text of the source is held.
+(def javascript-parse-input
+  (fn (_ strict)
+    (javascript-with-input
+      (fn (_)
+        (let ((p (%p-make-input strict)))
+          (when (%p-use-strict? p) (Vector set! 3 #t p))
+          (let ((go (fn (self acc)
+                      (if (eq? (%t-tag (%p-peek p)) (lit eof)) (List reverse acc)
+                        (self (pair (%p-statement p) acc))))))
+            (let ((body (go ())))
+              (pair (%p-strict? p) body))))))))
+
 ; (javascript-parse-expression SRC STRICT?) -- one Expression, all of SRC
 ; SRC, an expression and nothing more, parsed with the context FLAGS
 (def %p-parse-inner
@@ -1040,4 +1073,4 @@
 (set! javascript-parse-expression
   (fn (_ src strict) (%p-parse-inner src strict ())))
 
-(provide javascript/parse javascript-parse javascript-parse-expression javascript-cook)
+(provide javascript/parse javascript-parse javascript-parse-input javascript-parse-expression javascript-cook)
