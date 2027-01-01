@@ -12,7 +12,7 @@ through node's `console`.
 
 ## Status
 
-Pre-release: no release has been cut. Paired with x-lang v0.74.0
+Pre-release: no release has been cut. Paired with x-lang v0.75.0
 (`bundle.xon` is the checkable row).
 
 Of ES2015 so far:
