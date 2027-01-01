@@ -24,6 +24,7 @@
 (import x/type/err)
 (import x/type/io)
 (import x/sys/file)
+(import x/sys/stream)
 (import x/sys/posix)
 (import x/repl/line)
 (import x/repl/lang)
@@ -31,7 +32,10 @@
 (import javascript/script javascript-run javascript-uncaught-text javascript-run-queued)
 (import javascript/console javascript-inspect)
 
-(def %r-out (fn (_ fd text) (File write fd text (str-byte-len text))))
+; descriptors 1 and 2 are the tops of the session's output and error stacks
+(def %r-out
+  (fn (_ fd text)
+    (File write (if (int= fd 1) (Stream output-fd) (Stream error-fd)) text (str-byte-len text))))
 
 ; Did the parser reach the end of the text with the entry still open?
 (def %r-unfinished?
