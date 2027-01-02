@@ -89,3 +89,11 @@
       (%js-source src (fn (_) (%js-run-input))))
     (%js-jobs)
     ()))
+
+; SRC run on the reader's input through the lang's seams, its answer shown
+; by the lang's printer
+(def %js-shown
+  (fn (_ src)
+    (let ((v (%js-source src (fn (_) (Lang run-input "javascript")))))
+      ((rest (List find (fn (_ r) (eq? (first r) (lit %repl-print))) (Lang get "javascript"))) v))
+    ()))
