@@ -151,3 +151,66 @@ Between.
 40
 End.
 ```
+
+## the value shown with no prompt
+
+`%js-shown` runs its text from the input through the lang's seams and shows
+the answer with the lang's `%repl-print`, as a notebook does.
+
+### a value is shown as the prompt shows one
+
+```x
+(do
+  (%js-shown "var xs = [1, 2, 3];\nxs.map(x => x * 2)\n")
+  (%js-shown "'a' + 1")
+  (%js-shown "({a: 1, b: 'two'})"))
+```
+---
+```output
+[ 2, 4, 6 ]
+'a1'
+{ a: 1, b: 'two' }
+```
+
+### undefined shows nothing, and null, false, 0 and the empty string are shown
+
+```x
+(do
+  (%js-shown "var n = 6;")
+  (%js-shown "console.log(n * 7);")
+  (%js-shown "null")
+  (%js-shown "false")
+  (%js-shown "0")
+  (%js-shown "''"))
+```
+---
+```output
+42
+null
+false
+0
+''
+```
+
+### a value is shown on the output stream, after what its jobs print
+
+Nothing is shown while the Script runs; the file's text is shown after
+`shown:`.
+
+```x
+(%seq (import x/sys/stream)
+  (let ((t (File temp "/tmp/x-spec-js-shown-")))
+    (File close (first t))
+    (Stream with-file (rest t)
+      (fn (_) (%js-shown "Promise.resolve(1).then(v => console.log('job', v));\n7")))
+    (display "shown:\n")
+    (display (File read-all (rest t)))
+    (File unlink (rest t))
+    ()))
+```
+---
+```output
+shown:
+job 1
+7
+```

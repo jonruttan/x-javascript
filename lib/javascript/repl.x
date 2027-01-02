@@ -31,6 +31,7 @@
 (import x/core/doors int= char->int str-byte-len)
 (import javascript/script javascript-run javascript-run-input javascript-uncaught-text javascript-run-queued)
 (import javascript/console javascript-inspect)
+(import javascript/object javascript-undefined?)
 
 ; descriptors 1 and 2 are the tops of the session's output and error stacks
 (def %r-out
@@ -75,11 +76,20 @@
       (List for-each (fn (_ text) (%r-out 2 (Str8 append text "\n"))) (javascript-run-queued))
       v)))
 
+; V, the answer of a source run with no prompt, shown as the prompt shows a
+; value.  undefined, the value of a source that ends in a declaration or a
+; call for its effect, shows nothing.
+(def javascript-repl-print
+  (fn (_ v)
+    (unless (javascript-undefined? v) (%r-out 1 (Str8 append (javascript-inspect v) "\n")))
+    ()))
+
 (def javascript-repl-register!
   (fn (_)
     (Lang register! "javascript"
       (list (pair (lit %repl-prompt) "> ")
             (pair (lit %repl-prompt-more) "... ")
+            (pair (lit %repl-print) javascript-repl-print)
             (pair (lit %repl-paint) ())
             (pair (lit %repl-complete) ())
             (pair (lit %repl-eval-line) javascript-eval-line)
@@ -124,4 +134,4 @@
             (Sys exit 1))))
       (Sys exit 0))))
 
-(provide javascript/repl javascript-eval-line javascript-eval-input javascript-repl-register! javascript-leads? javascript-batch)
+(provide javascript/repl javascript-eval-line javascript-eval-input javascript-repl-print javascript-repl-register! javascript-leads? javascript-batch)
