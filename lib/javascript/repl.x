@@ -29,7 +29,7 @@
 (import x/repl/line)
 (import x/repl/lang)
 (import x/core/doors int= char->int str-byte-len)
-(import javascript/script javascript-run javascript-uncaught-text javascript-run-queued)
+(import javascript/script javascript-run javascript-run-input javascript-uncaught-text javascript-run-queued)
 (import javascript/console javascript-inspect)
 
 ; descriptors 1 and 2 are the tops of the session's output and error stacks
