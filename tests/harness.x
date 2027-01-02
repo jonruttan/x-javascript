@@ -62,7 +62,10 @@
 
 (import x/reader/reader)
 (import x/repl/lang)
-(import javascript/script javascript-run-input)
+; Read out of its module and not imported: an import here would bind the
+; name for the whole session, and hide a module that uses it without
+; importing it.
+(def %js-run-input (eval (lit javascript-run-input) (Module env (lit javascript/script))))
 (import javascript/repl javascript-repl-register!)
 (javascript-repl-register!)
 
@@ -83,6 +86,6 @@
 (def %js-in
   (fn (_ src)
     (guard (e (%js-write (Str8 append (javascript-uncaught-text e src) "\n")))
-      (%js-source src (fn (_) (javascript-run-input))))
+      (%js-source src (fn (_) (%js-run-input))))
     (%js-jobs)
     ()))
